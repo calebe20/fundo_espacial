@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Via Láctea — Fundo Espacial</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #010206; }
+    #bg {
+      position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden;
+      background: radial-gradient(140% 130% at 50% 50%, #080c1c 0%, #050813 50%, #010206 100%);
+    }
+    #bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #vignette {
+      position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(135% 135% at 50% 50%, transparent 48%, rgba(0,0,4,0.68) 100%);
+    }
+  </style>
+</head>
+<body>
+  <div id="bg"><canvas id="c"></canvas><div id="vignette"></div></div>
+  <script>
+    (function () {
+      'use strict';
+      var canvas = document.getElementById('c');
+      var ctx = canvas.getContext('2d');
+      var TAU = Math.PI * 2;
+      var W = 1, H = 1, DPR = 1;
+      var stars = [], bandStars = [], sprites = [], bgGrad = null;
+      var resizeTimer = null, lastNow = performance.now();
+      var reducedMotion = false;
+      try { reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+
+      var BAND_ANGLE = -0.34; // inclinação da faixa
+
+      function rand(a, b) { return a + Math.random() * (b - a); }
+      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+      function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5; }
+      function rgba(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+
+      var STAR_COLORS = [
+        [200, 218, 255], [255, 255, 255], [255, 248, 230], [255, 224, 178], [255, 200, 188]
+      ];
+      var STAR_WEIGHTS = [0.42, 0.34, 0.14, 0.07, 0.03];
+
+      function pickColor() {
+        var r = Math.random(), acc = 0;
+        for (var i = 0; i < STAR_WEIGHTS.length; i++) {
+          acc += STAR_WEIGHTS[i];
+          if (r <= acc) return STAR_COLORS[i];
+        }
+        return STAR_COLORS[0];
+      }
+
+      function makeSprite(col) {
+        var px = 24, s = document.createElement('canvas');
+        s.width = s.height = px;
+        var g = s.getContext('2d'), r = px / 2;
+        var grad = g.createRadialGradient(r, r, 0, r, r, r);
+        grad.addColorStop(0.0, rgba(col, 1));
+        grad.addColorStop(0.18, rgba(col, 0.9));
+        grad.addColorStop(0.45, rgba(col, 0.28));
+        grad.addColorStop(1.0, rgba(col, 0));
+        g.fillStyle = grad;
+        g.fillRect(0, 0, px, px);
+        return s;
+      }
+      function buildSprites() { sprites = STAR_COLORS.map(makeSprite); }
+
+      // Campo de fundo mais rarefeito
+      function buildStars() {
+        stars = [];
+        var count = Math.round(clamp((W * H) / 3200, 500, 2200));
+        var M = 24;
+        for (var i = 0; i < count; i++) {
+          var sz = 0.6 + Math.pow(Math.random(), 3) * 2.0;
+          var isBright = Math.random() > 0.96;
+          var baseAlpha = isBright ? rand(0.85, 1) : rand(0.22, 0.7);
+          stars.push({
+            x: rand(-M, W + M), y: rand(-M, H + M),
+            size: isBright ? sz * rand(1.4, 2.0) : sz,
+            ci: STAR_COLORS.indexOf(pickColor()),
+            base: baseAlpha,
+            tw: Math.random() < 0.18 ? rand(0.05, 0.18) : 0,
+            sp: rand(0.25, 0.7), ph: rand(0, TAU), glow: isBright
+          });
+        }
+      }
+
+      // Estrelas concentradas ao longo da faixa da Via Láctea
+      function buildBandStars() {
+        bandStars = [];
+        var diag = Math.sqrt(W * W + H * H);
+        var count = Math.round(clamp((W * H) / 900, 1500, 6000));
+        var bandW = Math.min(W, H) * 0.16;
+        var ca = Math.cos(BAND_ANGLE), sa = Math.sin(BAND_ANGLE);
+        for (var i = 0; i < count; i++) {
+          var d = rand(-diag / 2, diag / 2);
+          var perp = gauss() * bandW;
+          var x = W / 2 + d * ca - perp * sa;
+          var y = H / 2 + d * sa + perp * ca;
+          if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
+          bandStars.push({
+            x: x, y: y,
+            size: 0.5 + Math.pow(Math.random(), 3) * 1.8,
+            ci: STAR_COLORS.indexOf(pickColor()),
+            base: rand(0.18, 0.7),
+            tw: Math.random() < 0.15 ? rand(0.04, 0.16) : 0,
+            sp: rand(0.25, 0.7), ph: rand(0, TAU), glow: false
+          });
+        }
+      }
+
+      function resize() {
+        DPR = Math.min(window.devicePixelRatio || 1, 2);
+        var rect = canvas.getBoundingClientRect();
+        W = Math.max(1, Math.round(rect.width));
+        H = Math.max(1, Math.round(rect.height));
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        bgGrad = ctx.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.8);
+        bgGrad.addColorStop(0, '#080c1c');
+        bgGrad.addColorStop(0.5, '#050813');
+        bgGrad.addColorStop(1, '#010206');
+        buildStars();
+        buildBandStars();
+      }
+
+      function drawBand() {
+        ctx.save();
+        ctx.translate(W / 2, H / 2);
+        ctx.rotate(BAND_ANGLE);
+        var bandH = Math.min(W, H) * 0.42;
+        var big = Math.max(W, H) * 1.4;
+        var g = ctx.createLinearGradient(0, -bandH / 2, 0, bandH / 2);
+        g.addColorStop(0, rgba([120, 140, 220], 0));
+        g.addColorStop(0.5, rgba([160, 170, 220], 0.06));
+        g.addColorStop(1, rgba([120, 140, 220], 0));
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = g;
+        ctx.fillRect(-big / 2, -bandH / 2, big, bandH);
+        ctx.restore();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      function drawStars(arr, t) {
+        var dx = reducedMotion ? 0 : Math.sin(t * 0.05) * 3;
+        var dy = reducedMotion ? 0 : Math.cos(t * 0.035) * 2.5;
+        for (var i = 0; i < arr.length; i++) {
+          var s = arr[i];
+          var a = s.base;
+          if (s.tw) a = s.base * (1 - s.tw + s.tw * (0.5 + 0.5 * Math.sin(t * s.sp + s.ph)));
+          var sz = s.size, x = s.x + dx, y = s.y + dy;
+          ctx.globalAlpha = clamp(a, 0, 1);
+          ctx.drawImage(sprites[s.ci], x - sz / 2, y - sz / 2, sz, sz);
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      function draw(t) {
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, W, H);
+        drawBand();
+        drawStars(stars, t);
+        drawStars(bandStars, t);
+      }
+
+      function frame(now) { draw(now / 1000); requestAnimationFrame(frame); }
+
+      window.addEventListener('resize', function () {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resize, 150);
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) lastNow = performance.now();
+      });
+
+      buildSprites();
+      resize();
+      if (reducedMotion) draw(0);
+      else { lastNow = performance.now(); requestAnimationFrame(frame); }
+    })();
+  </script>
+</body>
+</html>
