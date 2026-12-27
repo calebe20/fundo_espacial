@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <title>Aurora Boreal</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02040a;
+    }
+
+    #aurora-bg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      pointer-events: none;
+      background:
+        radial-gradient(120% 85% at 18% -5%, rgba(46, 92, 150, 0.26) 0%, transparent 55%),
+        radial-gradient(95% 75% at 86% 8%, rgba(88, 58, 158, 0.20) 0%, transparent 58%),
+        linear-gradient(180deg, #050a1c 0%, #030614 46%, #010206 100%);
+    }
+
+    #aurora-bg canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    #sky    { z-index: 0; }
+    #stars  { z-index: 1; }
+    #aurora { z-index: 2; }
+
+    #aurora-bg::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      pointer-events: none;
+      background:
+        radial-gradient(135% 135% at 50% 38%, transparent 50%, rgba(1, 2, 6, 0.6) 100%),
+        linear-gradient(180deg, rgba(2, 4, 10, 0.25) 0%, transparent 20%, transparent 70%, rgba(1, 2, 6, 0.45) 100%);
+    }
+  </style>
+</head>
+<body>
+  <div id="aurora-bg" aria-hidden="true">
+    <canvas id="sky"></canvas>
+    <canvas id="stars"></canvas>
+    <canvas id="aurora"></canvas>
+  </div>
+
+  <script>
+  (() => {
+    "use strict";
+
+    const skyCanvas = document.getElementById("sky");
+    const starCanvas = document.getElementById("stars");
+    const auroraCanvas = document.getElementById("aurora");
+    const skyCtx = skyCanvas.getContext("2d");
+    const starCtx = starCanvas.getContext("2d");
+    const auroraCtx = auroraCanvas.getContext("2d");
+    if (!skyCtx || !starCtx || !auroraCtx) return;
+
+    const TAU = Math.PI * 2;
+    const BUFFER_SCALE = 0.34; // a cortina é desenhada menor e reescalada: bordas suaves
+    const COLUMN_WIDTH = 9;   // largura de cada coluna da cortina, em px de tela
+
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let reducedMotion = motionQuery.matches;
+
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+    let time = 0;
+    let lastFrame = performance.now();
+    let rafId = 0;
+    let resizeTimer = 0;
+    let running = false;
+
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+    const buffer = document.createElement("canvas");
+    const bufferCtx = buffer.getContext("2d");
+    const softBuffer = document.createElement("canvas");
+    const softCtx = softBuffer.getContext("2d");
+    const supportsFilter = "filter" in softCtx;
+
+    function setCanvas(canvas, ctx) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = width + "px";
+      canvas.style.height = height + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    /* ------------------------------------------------------------- céu */
+    // O canvas do céu é transparente: ele só acrescenta brilho sobre o
+    // gradiente do CSS, que já faz o papel de céu profundo.
+    function paintSky() {
+      skyCtx.clearRect(0, 0, width, height);
+      skyCtx.globalCompositeOperation = "lighter";
+
+      const horizon = skyCtx.createRadialGradient(
+        width * 0.5, height * 0.08, 0,
+        width * 0.5, height * 0.08, Math.max(width, height) * 0.78
+      );
+      horizon.addColorStop(0, "rgba(38, 150, 120, 0.13)");
+      horizon.addColorStop(0.4, "rgba(48, 92, 172, 0.06)");
+      horizon.addColorStop(1, "rgba(0, 0, 0, 0)");
+      skyCtx.fillStyle = horizon;
+      skyCtx.fillRect(0, 0, width, height);
+
+      const cold = skyCtx.createRadialGradient(
+        width * 0.1, height * 0.0, 0,
+        width * 0.1, height * 0.0, Math.max(width, height) * 0.55
+      );
+      cold.addColorStop(0, "rgba(70, 110, 190, 0.09)");
+      cold.addColorStop(1, "rgba(0, 0, 0, 0)");
+      skyCtx.fillStyle = cold;
+      skyCtx.fillRect(0, 0, width, height);
+
+      skyCtx.globalCompositeOperation = "source-over";
+      skyCtx.globalAlpha = 1;
+    }
+
+    /* --------------------------------------------------------- estrelas */
+    const STAR_LAYERS = [
+      { count: 1400, sizeMin: 0.28, sizeMax: 0.6,  speed: 0.0022, alpha: 0.26, tint: "#b9c9e8" },
+      { count: 900,  sizeMin: 0.45, sizeMax: 0.95, speed: 0.0048, alpha: 0.44, tint: "#dce6f6" },
+      { count: 380,  sizeMin: 0.75, sizeMax: 1.35, speed: 0.0090, alpha: 0.66, tint: "#f3f6ff" },
+      { count: 130,  sizeMin: 1.15, sizeMax: 1.95, speed: 0.0145, alpha: 0.86, tint: "#ffe9c4" },
+      { count: 42,   sizeMin: 1.7,  sizeMax: 2.5,  speed: 0.0205, alpha: 1.0,  tint: "#ffffff" }
+    ];
+    let stars = [];
+
+    function initStars() {
+      stars = [];
+      for (const layer of STAR_LAYERS) {
+        for (let i = 0; i < layer.count; i++) {
+          stars.push({
+            x: Math.random() * width,
+            y: Math.random() * height * 0.92,
+            r: rand(layer.sizeMin, layer.sizeMax),
+            speed: layer.speed * rand(0.7, 1.3),
+            base: layer.alpha * rand(0.65, 1),
+            twinkle: rand(0.35, 1.6),
+            phase: rand(0, TAU),
+            tint: layer.tint,
+            glow: layer.sizeMin > 1.1
+          });
+        }
+      }
+    }
+
+    function drawStars() {
+      starCtx.clearRect(0, 0, width, height);
+      starCtx.globalCompositeOperation = "lighter";
+      for (const s of stars) {
+        const shimmer = reducedMotion ? 1 : 0.62 + 0.38 * Math.sin(time * s.twinkle + s.phase);
+        const alpha = clamp(s.base * shimmer, 0, 1);
+        if (alpha <= 0.02) continue;
+        starCtx.globalAlpha = alpha;
+        starCtx.fillStyle = s.tint;
+        starCtx.beginPath();
+        starCtx.arc(s.x, s.y, s.r, 0, TAU);
+        starCtx.fill();
+
+        if (s.glow) {
+          starCtx.globalAlpha = alpha * 0.2;
+          starCtx.beginPath();
+          starCtx.arc(s.x, s.y, s.r * 2.8, 0, TAU);
+          starCtx.fill();
+        }
+      }
+      starCtx.globalCompositeOperation = "source-over";
+      starCtx.globalAlpha = 1;
+    }
+
+    /* ---------------------------------------------------------- aurora */
+    // Cada fita tem uma cor de base (verde/azul/roxo) e uma franja no topo.
+    const ribbons = [
+      { base: 0.34, amp: 0.09,  thickness: 0.30, alpha: 0.50, speed: 0.055, phase: 0.0,
+        bottom: "94, 242, 176", top: "139, 92, 246" },
+      { base: 0.48, amp: 0.10, thickness: 0.24, alpha: 0.44, speed: 0.042, phase: 1.7,
+        bottom: "94, 234, 212", top: "99, 102, 241" },
+      { base: 0.62, amp: 0.11, thickness: 0.19, alpha: 0.36, speed: 0.036, phase: 3.1,
+        bottom: "167, 139, 250", top: "240, 171, 252" },
+      { base: 0.76, amp: 0.09, thickness: 0.15, alpha: 0.27, speed: 0.030, phase: 4.6,
+        bottom: "244, 114, 182", top: "192, 132, 252" }
+    ];
+
+    // Posição e espessura da cortina em uma posição horizontal u (0..1).
+    function curtainAt(r, u, t) {
+      const sway =
+        Math.sin(u * 2.4 + t * r.speed + r.phase) * 0.72 +
+        Math.sin(u * 5.1 - t * r.speed * 1.6 + r.phase * 1.7) * 0.28;
+      const center = height * (r.base + r.amp * sway + 0.02 * Math.sin(t * 0.12 + r.phase));
+      const thick = height * r.thickness * (0.8 + 0.2 * Math.sin(u * 3.3 + t * 0.08 + r.phase));
+      return { center, thick };
+    }
+
+    // Textura da cortina: estrias verticais que respiram devagar.
+    function striation(u, t, phase) {
+      return (
+        0.5 +
+        0.22 * Math.sin(u * 41 + phase) +
+        0.18 * Math.sin(u * 97 - t * 0.7 + phase * 2.1) +
+        0.12 * Math.sin(u * 13.5 + t * 0.45 + phase * 0.7)
+      );
+    }
+
+    function drawCurtain(r, t) {
+      const pulse = reducedMotion ? 0.82 : 0.74 + 0.26 * Math.sin(t * 0.32 + r.phase);
+
+      // Gradiente em espaço local: y vai de -1 (topo da cortina) até 0
+      // (linha de luz). Como cada coluna pinta com a mesma transformação
+      // local, o gradiente acompanha a curva sem recompor nada.
+      const grad = bufferCtx.createLinearGradient(0, -1, 0, 0);
+      grad.addColorStop(0, `rgba(${r.top}, 0)`);
+      grad.addColorStop(0.2, `rgba(${r.top}, ${(r.alpha * 0.16 * pulse).toFixed(3)})`);
+      grad.addColorStop(0.52, `rgba(${r.top}, ${(r.alpha * 0.26 * pulse).toFixed(3)})`);
+      grad.addColorStop(0.8, `rgba(${r.bottom}, ${(r.alpha * 0.5 * pulse).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${r.bottom}, ${(r.alpha * 0.9 * pulse).toFixed(3)})`);
+
+      bufferCtx.fillStyle = grad;
+
+      const step = COLUMN_WIDTH;
+      const columnWidth = Math.ceil(BUFFER_SCALE * step) + 1;
+
+      for (let x = 0; x <= width + step; x += step) {
+        const u = x / width;
+        const { center, thick } = curtainAt(r, u, t);
+        const texture = clamp(striation(u, t, r.phase), 0.12, 1.2);
+
+        // A coluna ocupa de y = -1 (topo) até y = 0 (linha de luz) no espaço
+        // local; a transformação cuida de escalar para a tela.
+        bufferCtx.setTransform(
+          1,
+          0,
+          0,
+          BUFFER_SCALE * thick,
+          BUFFER_SCALE * x,
+          BUFFER_SCALE * center
+        );
+        bufferCtx.globalAlpha = clamp(texture, 0, 1);
+        bufferCtx.fillRect(0, -1, columnWidth, 1);
+      }
+
+      bufferCtx.setTransform(1, 0, 0, 1, 0, 0);
+      bufferCtx.globalAlpha = 1;
+    }
+
+    function drawAurora() {
+      // A cortina é desenhada num buffer pequeno e reescalada: o filtro
+      // bilinear do navegador arredonda as bordas e tira o aspecto de faixa.
+      const bufferWidth = Math.max(1, Math.round(width * BUFFER_SCALE));
+      const bufferHeight = Math.max(1, Math.round(height * BUFFER_SCALE));
+      if (buffer.width !== bufferWidth || buffer.height !== bufferHeight) {
+        buffer.width = bufferWidth;
+        buffer.height = bufferHeight;
+        softBuffer.width = bufferWidth;
+        softBuffer.height = bufferHeight;
+      }
+      bufferCtx.setTransform(1, 0, 0, 1, 0, 0);
+      bufferCtx.globalAlpha = 1;
+      bufferCtx.globalCompositeOperation = "source-over";
+
+      auroraCtx.clearRect(0, 0, width, height);
+      auroraCtx.globalCompositeOperation = "lighter";
+      auroraCtx.imageSmoothingEnabled = true;
+
+      for (const r of ribbons) {
+        bufferCtx.clearRect(0, 0, buffer.width, buffer.height);
+        drawCurtain(r, time);
+
+        // Um desfoque curto no buffer elimina as estrias duras e deixa a
+        // cortina com aspecto de luz difusa.
+        if (supportsFilter) {
+          softCtx.setTransform(1, 0, 0, 1, 0, 0);
+          softCtx.clearRect(0, 0, softBuffer.width, softBuffer.height);
+          softCtx.filter = "blur(2.2px)";
+          softCtx.drawImage(buffer, 0, 0);
+          softCtx.filter = "none";
+          auroraCtx.drawImage(softBuffer, 0, 0, softBuffer.width, softBuffer.height, 0, 0, width, height);
+        } else {
+          auroraCtx.drawImage(buffer, 0, 0, buffer.width, buffer.height, 0, 0, width, height);
+        }
+      }
+
+      // Linha de luz: o fio brilhante que fecha a cortina.
+      auroraCtx.lineCap = "round";
+      auroraCtx.lineJoin = "round";
+      for (const r of ribbons) {
+        const pulse = reducedMotion ? 0.82 : 0.74 + 0.26 * Math.sin(time * 0.32 + r.phase);
+        const samples = 90;
+        auroraCtx.beginPath();
+        for (let i = 0; i <= samples; i++) {
+          const u = i / samples;
+          const { center } = curtainAt(r, u, time);
+          if (i === 0) auroraCtx.moveTo(u * width, center);
+          else auroraCtx.lineTo(u * width, center);
+        }
+        auroraCtx.strokeStyle = `rgba(${r.bottom}, ${(r.alpha * 0.1 * pulse).toFixed(3)})`;
+        auroraCtx.lineWidth = 16;
+        auroraCtx.stroke();
+        auroraCtx.strokeStyle = `rgba(${r.bottom}, ${(r.alpha * 0.28 * pulse).toFixed(3)})`;
+        auroraCtx.lineWidth = 5;
+        auroraCtx.stroke();
+        auroraCtx.strokeStyle = `rgba(${r.bottom}, ${(r.alpha * 0.85 * pulse).toFixed(3)})`;
+        auroraCtx.lineWidth = 1.3;
+        auroraCtx.stroke();
+      }
+
+      auroraCtx.globalCompositeOperation = "source-over";
+      auroraCtx.globalAlpha = 1;
+    }
+
+    /* ------------------------------------------------------- partículas */
+    let dust = [];
+    function initDust() {
+      const count = Math.round(clamp((width * height) / 42000, 24, 80));
+      dust = [];
+      for (let i = 0; i < count; i++) {
+        dust.push({
+          x: Math.random() * width,
+          y: Math.random() * height,
+          r: rand(0.5, 1.7),
+          vx: rand(-0.06, 0.06),
+          vy: rand(-0.09, -0.02),
+          phase: rand(0, TAU),
+          alpha: rand(0.1, 0.32)
+        });
+      }
+    }
+
+    function drawDust() {
+      auroraCtx.save();
+      auroraCtx.globalCompositeOperation = "lighter";
+      for (const p of dust) {
+        const a = p.alpha * (0.6 + 0.4 * Math.sin(time * 0.7 + p.phase));
+        auroraCtx.globalAlpha = clamp(a, 0, 0.5);
+        auroraCtx.fillStyle = "#b8f4dc";
+        auroraCtx.beginPath();
+        auroraCtx.arc(p.x, p.y, p.r, 0, TAU);
+        auroraCtx.fill();
+      }
+      auroraCtx.restore();
+    }
+
+    /* -------------------------------------------------- estrela cadente */
+    let meteors = [];
+    let nextMeteorAt = 4.5;
+    function spawnMeteor() {
+      const fromLeft = Math.random() < 0.5;
+      meteors.push({
+        x: fromLeft ? rand(-40, width * 0.25) : rand(width * 0.75, width + 40),
+        y: rand(-20, height * 0.3),
+        vx: (fromLeft ? 1 : -1) * rand(3.6, 6.4),
+        vy: rand(1.6, 2.8),
+        life: 0,
+        ttl: rand(1.1, 1.9),
+        trail: []
+      });
+    }
+
+    function drawMeteors(dt) {
+      if (!reducedMotion) {
+        nextMeteorAt -= dt;
+        if (nextMeteorAt <= 0) {
+          spawnMeteor();
+          nextMeteorAt = rand(5.5, 14);
+        }
+      }
+
+      auroraCtx.save();
+      auroraCtx.globalCompositeOperation = "lighter";
+      meteors = meteors.filter((m) => {
+        m.life += dt;
+        if (m.life >= m.ttl) return false;
+        m.x += m.vx;
+        m.y += m.vy;
+        m.trail.push({ x: m.x, y: m.y });
+        if (m.trail.length > 14) m.trail.shift();
+
+        const fade = Math.sin((m.life / m.ttl) * Math.PI);
+        for (let i = 1; i < m.trail.length; i++) {
+          const t = i / m.trail.length;
+          auroraCtx.globalAlpha = fade * t * 0.55;
+          auroraCtx.strokeStyle = "#dff7ff";
+          auroraCtx.lineWidth = 1.2 * t + 0.2;
+          auroraCtx.beginPath();
+          auroraCtx.moveTo(m.trail[i - 1].x, m.trail[i - 1].y);
+          auroraCtx.lineTo(m.trail[i].x, m.trail[i].y);
+          auroraCtx.stroke();
+        }
+        return true;
+      });
+      auroraCtx.restore();
+    }
+
+    /* ------------------------------------------------------------ loop */
+    function tick(now) {
+      const dt = clamp((now - lastFrame) / 1000, 0, 0.05);
+      lastFrame = now;
+      time += dt;
+
+      for (const s of stars) {
+        s.x -= s.speed * (reducedMotion ? 0.15 : 1);
+        if (s.x < -2) {
+          s.x = width + 2;
+          s.y = Math.random() * height * 0.92;
+        }
+      }
+
+      drawStars();
+      drawAurora();
+
+      if (!reducedMotion) {
+        for (const p of dust) {
+          p.x += p.vx;
+          p.y += p.vy;
+          if (p.y < -4) { p.y = height + 4; p.x = Math.random() * width; }
+          if (p.x < -4) p.x = width + 4;
+          if (p.x > width + 4) p.x = -4;
+        }
+      }
+      drawDust();
+      drawMeteors(dt);
+
+      if (running) rafId = requestAnimationFrame(tick);
+    }
+
+    function renderStill() {
+      paintSky();
+      drawStars();
+      drawAurora();
+      drawDust();
+    }
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      setCanvas(skyCanvas, skyCtx);
+      setCanvas(starCanvas, starCtx);
+      setCanvas(auroraCanvas, auroraCtx);
+      paintSky();
+      initStars();
+      initDust();
+      if (reducedMotion) renderStill();
+    }
+
+    function start() {
+      cancelAnimationFrame(rafId);
+      lastFrame = performance.now();
+      time = 0;
+      meteors = [];
+      nextMeteorAt = 2.5;
+      running = true;
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function stop() {
+      running = false;
+      cancelAnimationFrame(rafId);
+    }
+
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resize, 120);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stop();
+      else if (!reducedMotion) start();
+    });
+
+    const onMotionChange = (event) => {
+      reducedMotion = event.matches;
+      if (reducedMotion) {
+        stop();
+        renderStill();
+      } else {
+        start();
+      }
+    };
+    if (motionQuery.addEventListener) motionQuery.addEventListener("change", onMotionChange);
+    else if (motionQuery.addListener) motionQuery.addListener(onMotionChange);
+
+    resize();
+    if (reducedMotion) renderStill();
+    else start();
+  })();
+  </script>
+</body>
+</html>
