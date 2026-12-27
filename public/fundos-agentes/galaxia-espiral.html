@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Galáxia Espiral — Fundo Espacial</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02030a;
+    }
+    #galaxy-bg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(120% 120% at 50% 48%, #0a0f2e 0%, #05071a 40%, #02030a 72%, #000 100%);
+    }
+    #galaxy-bg canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(135% 135% at 50% 50%, transparent 48%, rgba(0, 0, 4, 0.7) 100%);
+    }
+  </style>
+</head>
+<body>
+  <div id="galaxy-bg">
+    <canvas id="canvas"></canvas>
+    <div id="vignette"></div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var canvas = document.getElementById('canvas');
+      var ctx = canvas.getContext('2d', { alpha: true });
+      if (!ctx) { ctx = canvas.getContext('2d'); }
+
+      var TAU = Math.PI * 2;
+      var W = 1, H = 1, DPR = 1;
+      var bgStars = [];
+      var armStars = [];
+      var shooting = [];
+      var cx = 0, cy = 0, maxR = 1;
+      var rotation = 0;
+      var lastNow = performance.now();
+      var resizeTimer = null;
+      var nextShootAt = 2.5;
+
+      var reducedMotion = false;
+      try {
+        reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch (e) { reducedMotion = false; }
+
+      /* ---------------------------------------------------------- utils */
+      function rand(a, b) { return a + Math.random() * (b - a); }
+      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+      function rgba(c, a) { return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+
+      // Paleta dos braços: azul, ciano, rosa, branco quente no núcleo
+      var ARM_COLORS = [
+        [150, 190, 255],
+        [120, 220, 255],
+        [255, 170, 220],
+        [200, 220, 255]
+      ];
+      var CORE_INNER = [255, 244, 214];
+      var CORE_OUTER = [255, 180, 120];
+
+      /* ----------------------------------------------- estrelas fundo */
+      function buildBgStars() {
+        bgStars = [];
+        var density = (W * H) / 5000;
+        var count = Math.max(90, Math.min(1100, Math.round(density)));
+        for (var i = 0; i < count; i++) {
+          bgStars.push({
+            x: Math.random() * W,
+            y: Math.random() * H,
+            r: Math.pow(Math.random(), 2.3) * 1.4 + 0.2,
+            base: rand(0.2, 0.85),
+            tw: rand(0.4, 1.5),
+            ph: rand(0, TAU),
+            hue: Math.random() < 0.15 ? [180, 210, 255] : [235, 240, 255]
+          });
+        }
+      }
+
+      /* --------------------------------------------- estrelas braços */
+      function buildArmStars() {
+        armStars = [];
+        var arms = 4;
+        var winding = 2.6;           // quanto os braços se enrolam
+        var spread = 0.34;           // dispersão angular
+        var total = Math.round(clamp((W * H) / 900, 1600, 9000));
+
+        for (var i = 0; i < total; i++) {
+          // distribui mais estrelas perto do centro
+          var t = Math.pow(Math.random(), 0.55);
+          var r = t * maxR;
+          var arm = Math.floor(Math.random() * arms);
+          var baseAngle = (arm / arms) * TAU;
+          var angle = baseAngle + r / maxR * winding * TAU + gauss() * spread;
+          var col = ARM_COLORS[arm % ARM_COLORS.length];
+          var bright = clamp(1 - r / maxR * 0.75, 0.2, 1);
+          armStars.push({
+            r: r,
+            angle: angle,
+            x: 0, y: 0,
+            size: rand(0.5, 2.2) * (0.6 + bright),
+            col: col,
+            bright: bright,
+            tw: rand(0.3, 1.2),
+            ph: rand(0, TAU)
+          });
+        }
+      }
+
+      function gauss() {
+        return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+      }
+
+      /* ----------------------------------------------------- resize */
+      function resize() {
+        DPR = Math.min(window.devicePixelRatio || 1, 2);
+        var rect = canvas.getBoundingClientRect();
+        W = Math.max(1, Math.round(rect.width));
+        H = Math.max(1, Math.round(rect.height));
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+        cx = W * 0.5;
+        cy = H * 0.5;
+        maxR = Math.min(W, H) * 0.46;
+
+        buildBgStars();
+        buildArmStars();
+      }
+
+      /* --------------------------------------------- desenho núcleo */
+      function drawCore() {
+        var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR * 0.42);
+        g.addColorStop(0, rgba(CORE_INNER, 0.95));
+        g.addColorStop(0.25, rgba(CORE_OUTER, 0.55));
+        g.addColorStop(0.6, rgba(CORE_OUTER, 0.18));
+        g.addColorStop(1, rgba(CORE_OUTER, 0));
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR * 0.42, 0, TAU);
+        ctx.fill();
+
+        // halo externo suave
+        var h = ctx.createRadialGradient(cx, cy, maxR * 0.3, cx, cy, maxR);
+        h.addColorStop(0, rgba([120, 150, 255], 0.10));
+        h.addColorStop(1, rgba([90, 120, 255], 0));
+        ctx.fillStyle = h;
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxR, 0, TAU);
+        ctx.fill();
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      /* --------------------------------------------- desenho braços */
+      function drawArms(t) {
+        ctx.globalCompositeOperation = 'lighter';
+        var diff = reducedMotion ? 0 : (1 - 0.0); // rotação uniforme
+        for (var i = 0; i < armStars.length; i++) {
+          var s = armStars[i];
+          var a = s.angle + rotation * (0.6 + (1 - s.r / maxR) * 0.8);
+          var x = cx + Math.cos(a) * s.r;
+          var y = cy + Math.sin(a) * s.r * 0.78; // ligeiro achatamento
+          var tw = reducedMotion ? s.bright : s.bright * (0.6 + 0.4 * Math.sin(t * s.tw + s.ph));
+          ctx.fillStyle = rgba(s.col, clamp(tw, 0, 1));
+          ctx.beginPath();
+          ctx.arc(x, y, s.size, 0, TAU);
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      /* ----------------------------------------------- estrelas fundo */
+      function drawBgStars(t) {
+        for (var i = 0; i < bgStars.length; i++) {
+          var s = bgStars[i];
+          var tw = reducedMotion ? s.base : s.base * (0.55 + 0.45 * Math.sin(t * s.tw + s.ph));
+          ctx.fillStyle = rgba(s.hue, clamp(tw, 0, 1));
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, TAU);
+          ctx.fill();
+        }
+      }
+
+      /* ------------------------------------------------- meteoros */
+      function spawnMeteor() {
+        var fromLeft = Math.random() < 0.5;
+        var y = rand(0, H * 0.6);
+        var x = fromLeft ? -20 : W + 20;
+        var dir = fromLeft ? 1 : -1;
+        var ang = rand(0.18, 0.42) * dir; // inclinação
+        var speed = rand(420, 720);
+        shooting.push({
+          x: x, y: y,
+          vx: Math.cos(ang) * speed * dir,
+          vy: Math.sin(ang) * speed,
+          life: 0, max: rand(0.7, 1.2),
+          len: rand(60, 140)
+        });
+      }
+
+      function drawMeteors(dt) {
+        ctx.globalCompositeOperation = 'lighter';
+        for (var i = shooting.length - 1; i >= 0; i--) {
+          var m = shooting[i];
+          m.life += dt;
+          if (m.life > m.max || m.x < -200 || m.x > W + 200 || m.y > H + 200) {
+            shooting.splice(i, 1);
+            continue;
+          }
+          m.x += m.vx * dt;
+          m.y += m.vy * dt;
+          var fade = 1 - m.life / m.max;
+          var tailX = m.x - m.vx * (m.len / 700);
+          var tailY = m.y - m.vy * (m.len / 700);
+          var g = ctx.createLinearGradient(m.x, m.y, tailX, tailY);
+          g.addColorStop(0, rgba([255, 255, 255], 0.9 * fade));
+          g.addColorStop(0.4, rgba([180, 220, 255], 0.5 * fade));
+          g.addColorStop(1, rgba([120, 180, 255], 0));
+          ctx.strokeStyle = g;
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(m.x, m.y);
+          ctx.lineTo(tailX, tailY);
+          ctx.stroke();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      /* --------------------------------------------------- desenho */
+      function frame(now) {
+        var dt = Math.min(0.05, (now - lastNow) / 1000);
+        lastNow = now;
+        var t = now / 1000;
+        if (!reducedMotion) rotation += dt * 0.06;
+
+        ctx.clearRect(0, 0, W, H);
+        drawBgStars(t);
+        drawArms(t);
+        drawCore();
+
+        if (!reducedMotion) {
+          nextShootAt -= dt;
+          if (nextShootAt <= 0) {
+            spawnMeteor();
+            nextShootAt = rand(2.5, 6);
+          }
+          drawMeteors(dt);
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      /* ------------------------------------------------------ init */
+      window.addEventListener('resize', function () {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resize, 150);
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) lastNow = performance.now();
+      });
+
+      resize();
+      lastNow = performance.now();
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

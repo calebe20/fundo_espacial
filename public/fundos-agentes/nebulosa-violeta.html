@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nebulosa Violeta — Fundo Espacial</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #05010f;
+    }
+    #nebula-bg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(130% 120% at 30% 20%, #1a0838 0%, #0c0322 38%, #05010f 72%, #020008 100%);
+    }
+    #nebula-bg canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(135% 135% at 50% 50%, transparent 52%, rgba(2, 0, 8, 0.65) 100%);
+    }
+  </style>
+</head>
+<body>
+  <div id="nebula-bg">
+    <canvas id="canvas"></canvas>
+    <div id="vignette"></div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var canvas = document.getElementById('canvas');
+      var ctx = canvas.getContext('2d', { alpha: true });
+      if (!ctx) { ctx = canvas.getContext('2d'); }
+
+      var TAU = Math.PI * 2;
+      var W = 1, H = 1, DPR = 1;
+      var stars = [];
+      var clouds = [];
+      var aurora = [];
+      var time = 0;
+      var lastNow = performance.now();
+      var resizeTimer = null;
+
+      var reducedMotion = false;
+      try {
+        reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch (e) { reducedMotion = false; }
+
+      /* ---------------------------------------------------------- utils */
+      function rand(a, b) { return a + Math.random() * (b - a); }
+      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5; }
+
+      // Violet / magenta nebula palette
+      var PALETTE = [
+        [124, 58, 237],   // violeta
+        [167, 67, 219],   // roxo-magenta
+        [99, 102, 241],   // índigo
+        [217, 70, 239],   // fúcsia
+        [56, 189, 248]    // ciano (toque de contraste)
+      ];
+
+      function rgba(c, a) {
+        return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+      }
+
+      /* ----------------------------------------------------- estrelas */
+      function buildStars() {
+        stars = [];
+        var density = (W * H) / 4200;
+        var count = Math.max(120, Math.min(1400, Math.round(density)));
+        for (var i = 0; i < count; i++) {
+          stars.push({
+            x: Math.random() * W,
+            y: Math.random() * H,
+            r: Math.pow(Math.random(), 2.2) * 1.6 + 0.25,
+            base: rand(0.25, 0.9),
+            tw: rand(0.4, 1.6),          // velocidade de cintilação
+            ph: rand(0, TAU),            // fase
+            hue: Math.random() < 0.18 ? [203, 216, 255] : [240, 230, 255]
+          });
+        }
+      }
+
+      /* ----------------------------------------------------- nuvens */
+      function buildClouds() {
+        clouds = [];
+        var n = 7;
+        for (var i = 0; i < n; i++) {
+          var col = PALETTE[i % PALETTE.length];
+          clouds.push({
+            x: rand(0.1, 0.9),
+            y: rand(0.1, 0.9),
+            base: rand(0.28, 0.46),      // tamanho relativo à menor dimensão
+            col: col,
+            phase: rand(0, TAU),
+            speed: rand(0.012, 0.04),
+            amp: rand(0.04, 0.12),
+            driftX: rand(-0.015, 0.015),
+            driftY: rand(-0.012, 0.012),
+            alpha: rand(0.16, 0.34)
+          });
+        }
+      }
+
+      /* ----------------------------------------------------- aurora */
+      function buildAurora() {
+        aurora = [];
+        var bands = 3;
+        for (var i = 0; i < bands; i++) {
+          var col = i === 1 ? [139, 92, 246] : [192, 132, 252];
+          aurora.push({
+            yBase: rand(0.30, 0.72),
+            amp: rand(0.05, 0.13),
+            freq: rand(1.2, 2.6),
+            speed: rand(0.08, 0.2),
+            phase: rand(0, TAU),
+            thick: rand(0.06, 0.12),
+            col: col,
+            alpha: rand(0.05, 0.11)
+          });
+        }
+      }
+
+      /* ----------------------------------------------------- resize */
+      function resize() {
+        DPR = Math.min(window.devicePixelRatio || 1, 2);
+        var rect = canvas.getBoundingClientRect();
+        W = Math.max(1, Math.round(rect.width));
+        H = Math.max(1, Math.round(rect.height));
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        buildStars();
+        buildClouds();
+        buildAurora();
+      }
+
+      /* --------------------------------------------------- desenho */
+      function drawClouds(t) {
+        ctx.globalCompositeOperation = 'lighter';
+        var minDim = Math.min(W, H);
+        for (var i = 0; i < clouds.length; i++) {
+          var c = clouds[i];
+          var cx = (c.x + Math.sin(t * c.speed + c.phase) * c.amp + c.driftX * t) * W;
+          var cy = (c.y + Math.cos(t * c.speed * 0.8 + c.phase) * c.amp + c.driftY * t) * H;
+          // mantém dentro da tela com wrap suave
+          cx = ((cx % W) + W) % W;
+          cy = ((cy % H) + H) % H;
+          var radius = c.base * minDim;
+
+          var pulse = 0.85 + 0.15 * Math.sin(t * c.speed * 3 + c.phase);
+          var steps = 5;
+          for (var s = 0; s < steps; s++) {
+            var rr = radius * (1 - s * 0.16) * pulse;
+            var a = c.alpha * (1 - s * 0.16);
+            var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rr);
+            g.addColorStop(0, rgba(c.col, a));
+            g.addColorStop(0.55, rgba(c.col, a * 0.35));
+            g.addColorStop(1, rgba(c.col, 0));
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(cx, cy, rr, 0, TAU);
+            ctx.fill();
+          }
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      function drawAurora(t) {
+        ctx.globalCompositeOperation = 'screen';
+        var step = 6;
+        for (var b = 0; b < aurora.length; b++) {
+          var a = aurora[b];
+          ctx.beginPath();
+          ctx.moveTo(0, H);
+          for (var x = 0; x <= W; x += step) {
+            var nx = x / W;
+            var y = (a.yBase
+              + Math.sin(nx * a.freq * TAU + t * a.speed + a.phase) * a.amp
+              + Math.sin(nx * a.freq * 2.3 * TAU - t * a.speed * 0.6) * a.amp * 0.4) * H;
+            ctx.lineTo(x, y);
+          }
+          ctx.lineTo(W, H);
+          ctx.closePath();
+          var g = ctx.createLinearGradient(0, (a.yBase - a.thick) * H, 0, (a.yBase + a.thick) * H);
+          g.addColorStop(0, rgba(a.col, 0));
+          g.addColorStop(0.5, rgba(a.col, a.alpha));
+          g.addColorStop(1, rgba(a.col, 0));
+          ctx.fillStyle = g;
+          ctx.fill();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      function drawStars(t) {
+        for (var i = 0; i < stars.length; i++) {
+          var s = stars[i];
+          var tw = reducedMotion ? s.base : s.base * (0.55 + 0.45 * Math.sin(t * s.tw + s.ph));
+          ctx.fillStyle = rgba(s.hue, clamp(tw, 0, 1));
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, TAU);
+          ctx.fill();
+        }
+      }
+
+      function frame(now) {
+        var dt = Math.min(0.05, (now - lastNow) / 1000);
+        lastNow = now;
+        if (!reducedMotion) time += dt;
+        else time = 0;
+
+        ctx.clearRect(0, 0, W, H);
+        drawClouds(time);
+        drawAurora(time);
+        drawStars(time);
+
+        requestAnimationFrame(frame);
+      }
+
+      /* ------------------------------------------------------ init */
+      window.addEventListener('resize', function () {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(resize, 150);
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) lastNow = performance.now();
+      });
+
+      resize();
+      lastNow = performance.now();
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
