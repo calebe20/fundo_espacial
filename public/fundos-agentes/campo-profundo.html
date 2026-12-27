@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="dark" />
+<title>Campo Profundo — Fundo Espacial</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: #030509;
+  }
+  #space-bg {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    overflow: hidden;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 125% 100% at 50% 40%, #060a14 0%, #030509 58%, #010204 100%);
+  }
+  #space-bg canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+  }
+  #space-bg .veil {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, transparent 66%, rgba(1,2,5,0.20) 100%);
+  }
+</style>
+</head>
+<body>
+<div id="space-bg" aria-hidden="true">
+  <canvas id="canvas"></canvas>
+  <div class="veil"></div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('canvas');
+  var ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+
+  var TAU = Math.PI * 2;
+  var W = 1, H = 1, DPR = 1;
+  var staticLayer = null;
+  var stars = [];
+  var rafId = 0;
+  var running = false;
+  var startTime = performance.now();
+  var reducedMotion = false;
+
+  try { reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function pick(arr) { return arr[(Math.random() * arr.length) | 0]; }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  /* ============================================================
+     REINVENÇÃO: em vez de "estrelinhas num fundo preto", isto é
+     um Campo Profundo como os do Hubble/JWST — centenas de
+     galáxias distantes com morfologia real (elípticas, espirais,
+     de perfil, irregulares), cada uma com cor e forma próprias,
+     sobre um céu azul-preto profundo com grão fotográfico.
+     As galáxias são minúsculas e fracas: não atrapalham o texto,
+     mas dão a sensação de imensidão quando você olha com calma.
+     ============================================================ */
+
+  /* ---------- sprites de galáxias (pré-renderizados) ---------- */
+
+  function makeGalaxySprite(type, seed) {
+    var S = 72, C = S / 2;
+    var c = document.createElement('canvas');
+    c.width = S; c.height = S;
+    var g = c.getContext('2d');
+    var s = seed;
+    function rnd() { s = (s * 9301 + 49297) % 233280; return s / 233280; }
+
+    if (type === 'elliptical') {
+      /* elíptica: brilho suave e quente, mais concentrado no centro */
+      var warm = rnd() < 0.5;
+      var core = warm ? '232,220,198' : '214,220,232';
+      var halo = warm ? '190,178,152' : '168,180,204';
+      g.save();
+      g.translate(C, C);
+      g.rotate(rnd() * TAU);
+      g.scale(1, 0.55 + rnd() * 0.3);
+      var grad = g.createRadialGradient(0, 0, 0, 0, 0, 26);
+      grad.addColorStop(0, 'rgba(255,252,242,0.95)');
+      grad.addColorStop(0.18, 'rgba(' + core + ',0.75)');
+      grad.addColorStop(0.5, 'rgba(' + halo + ',0.28)');
+      grad.addColorStop(1, 'rgba(' + halo + ',0)');
+      g.fillStyle = grad;
+      g.beginPath(); g.arc(0, 0, 26, 0, TAU); g.fill();
+      g.restore();
+    } else if (type === 'spiral') {
+      /* espiral: núcleo + 2–3 braços em espiral logarítmica, azulados */
+      var arms = 2 + Math.floor(rnd() * 2);
+      var twist = 3.6 + rnd() * 2.2;
+      var maxRadius = 18 + rnd() * 6;
+      var armBend = rnd() * 0.55;
+      g.save();
+      g.translate(C, C);
+      g.rotate(rnd() * TAU);
+      g.scale(1, 0.62 + rnd() * 0.25);
+      /* halo difuso */
+      var haloG = g.createRadialGradient(0, 0, 0, 0, 0, 27);
+      haloG.addColorStop(0, 'rgba(200,214,236,0.30)');
+      haloG.addColorStop(1, 'rgba(200,214,236,0)');
+      g.fillStyle = haloG;
+      g.beginPath(); g.arc(0, 0, 27, 0, TAU); g.fill();
+      /* braços: pontos ao longo da espiral, menores e mais fracos fora */
+      for (var a = 0; a < arms; a++) {
+        var off = (a / arms) * TAU;
+        for (var t = 0; t < 90; t++) {
+          var f = t / 90;
+          var ang = off + f * twist + Math.sin(f * Math.PI) * armBend;
+          var r = 3 + f * maxRadius;
+          var x = Math.cos(ang) * r;
+          var y = Math.sin(ang) * r;
+          var pr = 2.6 * (1 - f * 0.72) * (0.7 + rnd() * 0.6);
+          var pa = 0.34 * (1 - f * 0.55);
+          var pg = g.createRadialGradient(x, y, 0, x, y, pr);
+          pg.addColorStop(0, 'rgba(190,208,238,' + pa + ')');
+          pg.addColorStop(1, 'rgba(190,208,238,0)');
+          g.fillStyle = pg;
+          g.beginPath(); g.arc(x, y, pr, 0, TAU); g.fill();
+        }
+      }
+      /* núcleo brilhante */
+      var coreG = g.createRadialGradient(0, 0, 0, 0, 0, 7);
+      coreG.addColorStop(0, 'rgba(255,253,246,0.95)');
+      coreG.addColorStop(0.5, 'rgba(226,222,200,0.55)');
+      coreG.addColorStop(1, 'rgba(226,222,200,0)');
+      g.fillStyle = coreG;
+      g.beginPath(); g.arc(0, 0, 7, 0, TAU); g.fill();
+      g.restore();
+    } else if (type === 'edgeon') {
+      /* de perfil: disco fino e alongado, com faixa central escura */
+      var edgeRotation = rnd() * TAU;
+      g.save();
+      g.translate(C, C);
+      g.rotate(edgeRotation);
+      g.scale(1, 0.16 + rnd() * 0.08);
+      var grad2 = g.createRadialGradient(0, 0, 0, 0, 0, 28);
+      grad2.addColorStop(0, 'rgba(240,236,220,0.85)');
+      grad2.addColorStop(0.4, 'rgba(200,206,224,0.40)');
+      grad2.addColorStop(1, 'rgba(200,206,224,0)');
+      g.fillStyle = grad2;
+      g.beginPath(); g.arc(0, 0, 28, 0, TAU); g.fill();
+      g.restore();
+      /* A poeira acompanha a mesma rotação do disco. */
+      g.save();
+      g.translate(C, C);
+      g.rotate(edgeRotation);
+      g.fillStyle = 'rgba(3,5,9,0.55)';
+      g.fillRect(-25, -0.9, 50, 1.8);
+      g.restore();
+    } else {
+      /* irregular: 4–6 manchas azuladas agrupadas */
+      var n = 4 + Math.floor(rnd() * 3);
+      for (var i = 0; i < n; i++) {
+        var bx = C + (rnd() - 0.5) * 26;
+        var by = C + (rnd() - 0.5) * 18;
+        var br = 5 + rnd() * 9;
+        var ba = 0.30 + rnd() * 0.30;
+        var bg2 = g.createRadialGradient(bx, by, 0, bx, by, br);
+        bg2.addColorStop(0, 'rgba(178,198,232,' + ba + ')');
+        bg2.addColorStop(1, 'rgba(178,198,232,0)');
+        g.fillStyle = bg2;
+        g.beginPath(); g.arc(bx, by, br, 0, TAU); g.fill();
+      }
+    }
+    return c;
+  }
+
+  var galaxySprites = [];
+  function buildGalaxySprites() {
+    galaxySprites = [];
+    var types = ['elliptical', 'elliptical', 'spiral', 'spiral', 'edgeon', 'irregular'];
+    for (var i = 0; i < 36; i++) {
+      galaxySprites.push(makeGalaxySprite(types[i % types.length], 1000 + i * 137));
+    }
+  }
+
+  /* ---------- sprites de estrelas com PSF realista ---------- */
+
+  function makeStarSprite(rgb, spiked) {
+    var S = 40, C = S / 2;
+    var c = document.createElement('canvas');
+    c.width = S; c.height = S;
+    var g = c.getContext('2d');
+    /* halo suave */
+    var halo = g.createRadialGradient(C, C, 0, C, C, C);
+    halo.addColorStop(0, 'rgba(' + rgb + ',0.30)');
+    halo.addColorStop(0.25, 'rgba(' + rgb + ',0.10)');
+    halo.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.fillStyle = halo;
+    g.fillRect(0, 0, S, S);
+    /* núcleo */
+    var core = g.createRadialGradient(C, C, 0, C, C, 3.2);
+    core.addColorStop(0, 'rgba(255,255,255,1)');
+    core.addColorStop(0.45, 'rgba(' + rgb + ',0.95)');
+    core.addColorStop(1, 'rgba(' + rgb + ',0)');
+    g.fillStyle = core;
+    g.beginPath(); g.arc(C, C, 3.2, 0, TAU); g.fill();
+    if (spiked) {
+      /* pontas de difração (4), finas e fracas — só nas mais brilhantes */
+      g.globalCompositeOperation = 'lighter';
+      var len = 17;
+      var mk = function (horizontal) {
+        var lg = horizontal
+          ? g.createLinearGradient(C - len, 0, C + len, 0)
+          : g.createLinearGradient(0, C - len, 0, C + len);
+        lg.addColorStop(0, 'rgba(' + rgb + ',0)');
+        lg.addColorStop(0.5, 'rgba(' + rgb + ',0.38)');
+        lg.addColorStop(1, 'rgba(' + rgb + ',0)');
+        g.fillStyle = lg;
+        if (horizontal) g.fillRect(C - len, C - 0.7, len * 2, 1.4);
+        else g.fillRect(C - 0.7, C - len, 1.4, len * 2);
+      };
+      mk(true); mk(false);
+    }
+    return c;
+  }
+
+  var starSprites = [];
+  var spikedSprites = [];
+  var STAR_RGB = ['238,241,248', '230,235,245', '223,230,242', '244,241,232', '216,226,240', '242,232,213'];
+  function buildStarSprites() {
+    starSprites = [];
+    spikedSprites = [];
+    for (var i = 0; i < STAR_RGB.length; i++) {
+      starSprites.push(makeStarSprite(STAR_RGB[i], false));
+      spikedSprites.push(makeStarSprite(STAR_RGB[i], true));
+    }
+  }
+
+  /* ---------- grão fotográfico (evita banding, dá realismo) ---------- */
+
+  function makeGrainTile() {
+    var S = 140;
+    var c = document.createElement('canvas');
+    c.width = S; c.height = S;
+    var g = c.getContext('2d');
+    var img = g.createImageData(S, S);
+    for (var i = 0; i < img.data.length; i += 4) {
+      var v = 118 + Math.floor(Math.random() * 20);
+      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v + 4;
+      img.data[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    return c;
+  }
+
+  /* ---------- camada estática: fundo + galáxias + grão ---------- */
+
+  function buildStaticLayer() {
+    staticLayer = document.createElement('canvas');
+    staticLayer.width = Math.max(2, Math.round(W * DPR));
+    staticLayer.height = Math.max(2, Math.round(H * DPR));
+    var b = staticLayer.getContext('2d');
+    b.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    var bg = b.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#060a14');
+    bg.addColorStop(0.55, '#030509');
+    bg.addColorStop(1, '#010204');
+    b.fillStyle = bg;
+    b.fillRect(0, 0, W, H);
+
+    var areaScale = clamp((W * H) / (1440 * 900), 0.35, 1.15);
+
+    /* galáxias de fundo: centenas, tamanhos em lei de potência */
+    var count = Math.round(520 * areaScale);
+    for (var i = 0; i < count; i++) {
+      var spr = pick(galaxySprites);
+      /* a maioria minúscula; poucas maiores */
+      var u = Math.random();
+      var scale = u < 0.72 ? rand(0.10, 0.30) : (u < 0.94 ? rand(0.30, 0.55) : rand(0.55, 0.85));
+      var size = 72 * scale;
+      var alpha = clamp(0.22 + scale * 0.55 + rand(-0.06, 0.10), 0.18, 0.72);
+      b.save();
+      b.globalAlpha = alpha;
+      b.translate(rand(10, W - 10), rand(10, H - 10));
+      b.rotate(rand(0, TAU));
+      b.drawImage(spr, -size / 2, -size / 2, size, size);
+      b.restore();
+    }
+
+    /* 4 galáxias "hero": maiores e mais nítidas, longe do centro */
+    var heroes = [
+      { x: W * 0.13, y: H * 0.20, s: 1.55, r: 0.6 },
+      { x: W * 0.87, y: H * 0.26, s: 1.30, r: 2.1 },
+      { x: W * 0.82, y: H * 0.84, s: 1.70, r: 1.2 },
+      { x: W * 0.16, y: H * 0.80, s: 1.20, r: 2.8 }
+    ];
+    for (var h = 0; h < heroes.length; h++) {
+      var hero = heroes[h];
+      var hspr = galaxySprites[h * 3 + 2];
+      var hsize = 72 * hero.s;
+      b.save();
+      b.globalAlpha = 0.80;
+      b.translate(hero.x, hero.y);
+      b.rotate(hero.r);
+      b.drawImage(hspr, -hsize / 2, -hsize / 2, hsize, hsize);
+      b.restore();
+    }
+
+    /* grão fotográfico, quase imperceptível */
+    var tile = makeGrainTile();
+    b.globalAlpha = 0.028;
+    for (var y = 0; y < H; y += 140) {
+      for (var x = 0; x < W; x += 140) {
+        b.drawImage(tile, x, y);
+      }
+    }
+    b.globalAlpha = 1;
+  }
+
+  /* ---------- estrelas em primeiro plano ---------- */
+
+  function buildStars() {
+    stars = [];
+    var areaScale = clamp((W * H) / (1440 * 900), 0.35, 1.15);
+    var count = Math.round(240 * areaScale);
+    for (var i = 0; i < count; i++) {
+      var bright = i < 26;
+      var idx = (Math.random() * STAR_RGB.length) | 0;
+      stars.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        size: bright ? rand(9, 15) : rand(4, 8),
+        alpha: bright ? rand(0.65, 0.92) : rand(0.30, 0.60),
+        sprite: bright ? spikedSprites[idx] : starSprites[idx],
+        tw: bright ? rand(0.5, 0.9) : 0,
+        ph: rand(0, TAU),
+        amp: bright ? 0.07 : 0
+      });
+    }
+  }
+
+  function drawFrame(elapsed) {
+    if (staticLayer) ctx.drawImage(staticLayer, 0, 0, W, H);
+    for (var i = 0; i < stars.length; i++) {
+      var s = stars[i];
+      var a = s.alpha;
+      if (s.amp > 0 && !reducedMotion) {
+        a = s.alpha * (1 + s.amp * Math.sin(elapsed * s.tw + s.ph));
+      }
+      ctx.globalAlpha = clamp(a, 0, 0.95);
+      ctx.drawImage(s.sprite, s.x - s.size / 2, s.y - s.size / 2, s.size, s.size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function loop(now) {
+    if (!running) return;
+    drawFrame((now - startTime) / 1000);
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    startTime = performance.now();
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function stop() {
+    running = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
+  var resizeTimer = 0;
+  function resize() {
+    W = window.innerWidth || 1;
+    H = window.innerHeight || 1;
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    buildStaticLayer();
+    buildStars();
+    if (reducedMotion) drawFrame(0);
+  }
+
+  window.addEventListener('resize', function () {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 160);
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stop();
+    else if (!reducedMotion) start();
+  });
+
+  if (window.matchMedia) {
+    try {
+      window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', function (e) {
+        reducedMotion = e.matches;
+        if (reducedMotion) { stop(); drawFrame(0); }
+        else start();
+      });
+    } catch (e) {}
+  }
+
+  buildGalaxySprites();
+  buildStarSprites();
+  resize();
+  if (reducedMotion) drawFrame(0);
+  else start();
+})();
+</script>
+</body>
+</html>
