@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#03050a" />
+  <title>Campo profundo — fundo espacial</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #03050a;
+    }
+    #space-bg {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      background: #03050a;
+    }
+    #space-bg canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="space-bg">
+    <canvas id="canvas" aria-hidden="true"></canvas>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var TAU = Math.PI * 2;
+      var container = document.getElementById('space-bg');
+      var canvas = document.getElementById('canvas');
+      var ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+
+      var W = 1, H = 1, DPR = 1, SS = 1.5, areaScale = 1;
+      var sky = null;
+      var liveStars = [];
+      var haloCache = Object.create(null);
+      var spikeSprite = null, grainSprite = null;
+      var startTime = 0, raf = 0;
+      var reduced = false;
+      try { reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { reduced = false; }
+
+      /* ------------------------------------------------------------ util */
+      function rand(a, b) { return a + Math.random() * (b - a); }
+      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+      function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5; }
+
+      function makeField(size, seed) {
+        var data = new Float32Array(size * size);
+        var s = (seed * 2654435761) % 4294967296 || 1;
+        for (var i = 0; i < data.length; i++) {
+          s ^= s << 13; s >>>= 0;
+          s ^= s >> 17;
+          s ^= s << 5; s >>>= 0;
+          data[i] = s / 4294967296;
+        }
+        return { size: size, data: data };
+      }
+      function sampleField(field, x, y) {
+        var size = field.size, d = field.data;
+        x = x % size; if (x < 0) x += size;
+        y = y % size; if (y < 0) y += size;
+        var x0 = x | 0, y0 = y | 0;
+        var x1 = x0 + 1 === size ? 0 : x0 + 1;
+        var y1 = y0 + 1 === size ? 0 : y0 + 1;
+        var tx = x - x0, ty = y - y0;
+        tx = tx * tx * (3 - 2 * tx);
+        ty = ty * ty * (3 - 2 * ty);
+        var top = d[y0 * size + x0] * (1 - tx) + d[y0 * size + x1] * tx;
+        var bottom = d[y1 * size + x0] * (1 - tx) + d[y1 * size + x1] * tx;
+        return top * (1 - ty) + bottom * ty;
+      }
+      function fbm(field, x, y, octaves) {
+        var sum = 0, norm = 0, amp = 0.5, freq = 1;
+        for (var i = 0; i < octaves; i++) {
+          sum += amp * sampleField(field, x * freq, y * freq);
+          norm += amp;
+          amp *= 0.5;
+          freq *= 2.07;
+        }
+        return sum / norm;
+      }
+
+      var fieldVeil = makeField(128, 13);
+      var veilMap = null;
+
+      function lowCanvas(w, h) {
+        var cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w));
+        cv.height = Math.max(1, Math.round(h));
+        return cv;
+      }
+
+      function makeHalo(rgb) {
+        if (haloCache[rgb]) return haloCache[rgb];
+        var S = 128, c = S / 2;
+        var cv = lowCanvas(S, S);
+        var g = cv.getContext('2d');
+        var grad = g.createRadialGradient(c, c, 0, c, c, c);
+        grad.addColorStop(0, 'rgba(' + rgb + ',1)');
+        grad.addColorStop(0.05, 'rgba(' + rgb + ',0.7)');
+        grad.addColorStop(0.16, 'rgba(' + rgb + ',0.15)');
+        grad.addColorStop(0.4, 'rgba(' + rgb + ',0.03)');
+        grad.addColorStop(1, 'rgba(' + rgb + ',0)');
+        g.fillStyle = grad;
+        g.fillRect(0, 0, S, S);
+        haloCache[rgb] = cv;
+        return cv;
+      }
+
+      function makeSpike() {
+        var S = 256, c = S / 2;
+        var cv = lowCanvas(S, S);
+        var g = cv.getContext('2d');
+        g.globalCompositeOperation = 'lighter';
+        for (var i = 0; i < 2; i++) {
+          g.save();
+          g.translate(c, c);
+          g.rotate(i * Math.PI / 2);
+          var grad = g.createLinearGradient(-c, 0, c, 0);
+          grad.addColorStop(0, 'rgba(255,255,255,0)');
+          grad.addColorStop(0.3, 'rgba(220,232,255,0.04)');
+          grad.addColorStop(0.5, 'rgba(255,255,255,0.20)');
+          grad.addColorStop(0.7, 'rgba(220,232,255,0.04)');
+          grad.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = grad;
+          g.fillRect(-c, -0.55, S, 1.1);
+          g.restore();
+        }
+        return cv;
+      }
+
+      function makeGrain() {
+        var S = 160;
+        var cv = lowCanvas(S, S);
+        var g = cv.getContext('2d');
+        var img = g.createImageData(S, S);
+        var d = img.data;
+        for (var i = 0; i < d.length; i += 4) {
+          d[i] = d[i + 1] = d[i + 2] = 255;
+          d[i + 3] = Math.round(Math.random() * 24);
+        }
+        g.putImageData(img, 0, 0);
+        return cv;
+      }
+
+      /* --------------------------------------------------------- galáxias */
+      function blob(g, x, y, r, rgb, alpha) {
+        var grad = g.createRadialGradient(x, y, 0, x, y, r);
+        grad.addColorStop(0, 'rgba(' + rgb + ',' + alpha + ')');
+        grad.addColorStop(0.45, 'rgba(' + rgb + ',' + (alpha * 0.42) + ')');
+        grad.addColorStop(1, 'rgba(' + rgb + ',0)');
+        g.fillStyle = grad;
+        g.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+
+      function drawSpiral(g, cx, cy, R, tilt, rot, coreRgb, armRgb, alpha) {
+        g.save();
+        g.translate(cx, cy);
+        g.rotate(rot);
+        g.scale(1, tilt);
+
+        /* disco difuso: une os braços e evita o aspecto de anel */
+        blob(g, 0, 0, R * 1.05, armRgb, alpha * 0.14);
+
+        if (R < 11) {
+          blob(g, 0, 0, R * 0.55, coreRgb, alpha * 0.75);
+          g.restore();
+          return;
+        }
+
+        var arms = Math.random() < 0.78 ? 2 : 3;
+        var turns = 1.6 + Math.random() * 0.7;
+        var steps = 26;
+        for (var a = 0; a < arms; a++) {
+          var base = (a / arms) * TAU + rand(-0.12, 0.12);
+          for (var i = 1; i <= steps; i++) {
+            var t = i / steps;
+            var r = R * (0.14 + 0.86 * Math.pow(t, 0.82));
+            var theta = base + turns * TAU * t * 0.52;
+            var spread = gauss() * R * 0.055;
+            var px = Math.cos(theta) * r - Math.sin(theta) * spread;
+            var py = Math.sin(theta) * r + Math.cos(theta) * spread;
+            var size = R * (0.20 - 0.145 * t);
+            blob(g, px, py, size, armRgb, alpha * (0.30 - 0.20 * t) * rand(0.7, 1.2));
+          }
+        }
+
+        /* bojo compacto, com tamanho variável */
+        var coreR = R * rand(0.16, 0.30);
+        blob(g, 0, 0, coreR, coreRgb, alpha * rand(0.42, 0.68));
+        blob(g, 0, 0, coreR * 0.45, coreRgb, alpha * rand(0.7, 0.9));
+        g.restore();
+      }
+
+      function drawElliptical(g, cx, cy, R, tilt, rot, rgb, alpha) {
+        g.save();
+        g.translate(cx, cy);
+        g.rotate(rot);
+        g.scale(1, tilt);
+        blob(g, 0, 0, R, rgb, alpha * 0.55);
+        blob(g, 0, 0, R * 0.45, rgb, alpha * 0.75);
+        blob(g, 0, 0, R * 0.16, rgb, alpha * 0.9);
+        g.restore();
+      }
+
+      function drawEdgeOn(g, cx, cy, R, rot, coreRgb, alpha) {
+        g.save();
+        g.translate(cx, cy);
+        g.rotate(rot);
+        g.scale(1, 0.13);
+        blob(g, 0, 0, R, coreRgb, alpha * 0.55);
+        blob(g, 0, 0, R * 0.55, coreRgb, alpha * 0.4);
+        g.restore();
+        /* faixa de poeira fina (só em galáxias grandes o suficiente) */
+        if (R > 16) {
+          g.save();
+          g.translate(cx, cy);
+          g.rotate(rot);
+          g.globalCompositeOperation = 'source-over';
+          g.fillStyle = 'rgba(4,5,9,' + (alpha * 0.26) + ')';
+          g.fillRect(-R * 0.55, -R * 0.008, R * 1.10, R * 0.016);
+          g.restore();
+        }
+      }
+
+      function drawIrregular(g, cx, cy, R, rgb, alpha) {
+        var parts = 3 + ((Math.random() * 4) | 0);
+        for (var i = 0; i < parts; i++) {
+          var a = rand(0, TAU);
+          var d = R * rand(0, 0.55);
+          blob(g, cx + Math.cos(a) * d, cy + Math.sin(a) * d, R * rand(0.35, 0.7), rgb, alpha * rand(0.35, 0.7));
+        }
+      }
+
+      var GALAXY_COLORS = {
+        warm: ['232,214,186', '214,196,170'],
+        blue: ['198,214,238', '178,198,230'],
+        neutral: ['220,222,228', '200,204,214']
+      };
+
+      function pickGalaxyColor() {
+        var r = Math.random();
+        var set = r < 0.34 ? GALAXY_COLORS.blue : (r < 0.68 ? GALAXY_COLORS.warm : GALAXY_COLORS.neutral);
+        return set[(Math.random() * set.length) | 0];
+      }
+
+      function drawBackgroundStars(g, count, scale) {
+        g.globalCompositeOperation = 'lighter';
+        var tints = ['243,246,255', '208,224,255', '255,240,216'];
+        for (var t = 0; t < tints.length; t++) {
+          g.fillStyle = 'rgb(' + tints[t] + ')';
+          var per = Math.ceil(count / tints.length);
+          for (var i = 0; i < per; i++) {
+            var x = Math.random() * W;
+            var y = Math.random() * H;
+            var b = Math.pow(Math.random(), 3.4);
+            g.globalAlpha = clamp(0.05 + b * 0.75, 0, 0.9);
+            g.fillRect(x, y, 0.42 + b * 0.9, 0.42 + b * 0.9);
+          }
+        }
+        g.globalAlpha = 1;
+        g.globalCompositeOperation = 'source-over';
+      }
+
+      function buildSky() {
+        var cv = lowCanvas(W * SS, H * SS);
+        var g = cv.getContext('2d');
+        g.scale(SS, SS);
+        g.globalCompositeOperation = 'source-over';
+
+        /* 1. fundo: preto azulado, levemente mais claro num canto */
+        var base = g.createLinearGradient(0, 0, W * 0.7, H);
+        base.addColorStop(0, '#03050a');
+        base.addColorStop(0.5, '#04060c');
+        base.addColorStop(1, '#050810');
+        g.fillStyle = base;
+        g.fillRect(0, 0, W, H);
+
+        /* 2. véu de cirros interestelares, muito discreto */
+        veilMap = { step: 8, w: Math.ceil(W / 8) + 2, h: Math.ceil(H / 8) + 2 };
+        veilMap.data = new Float32Array(veilMap.w * veilMap.h);
+        for (var vy = 0; vy < veilMap.h; vy++) {
+          for (var vx = 0; vx < veilMap.w; vx++) {
+            veilMap.data[vy * veilMap.w + vx] = fbm(fieldVeil, vx * 8 * 0.0022, vy * 8 * 0.0022, 3);
+          }
+        }
+        var lw = Math.max(2, Math.round(W / 4)), lh = Math.max(2, Math.round(H / 4));
+        var lcv = lowCanvas(lw, lh);
+        var lg = lcv.getContext('2d');
+        var limg = lg.createImageData(lw, lh);
+        for (var y = 0; y < lh; y++) {
+          for (var x = 0; x < lw; x++) {
+            var gx = clamp((x * 4) / 8, 0, veilMap.w - 1.001);
+            var gy = clamp((y * 4) / 8, 0, veilMap.h - 1.001);
+            var i0 = (gy | 0) * veilMap.w + (gx | 0);
+            var n = veilMap.data[i0];
+            var a = Math.pow(clamp(n - 0.52, 0, 1) * 1.9, 2.2) * 0.36;
+            if (a < 0.003) continue;
+            var i = (y * lw + x) * 4;
+            limg.data[i] = 54;
+            limg.data[i + 1] = 62;
+            limg.data[i + 2] = 82;
+            limg.data[i + 3] = clamp(a, 0, 1) * 255;
+          }
+        }
+        lg.putImageData(limg, 0, 0);
+        g.globalCompositeOperation = 'lighter';
+        g.drawImage(lcv, 0, 0, W, H);
+        g.globalCompositeOperation = 'source-over';
+
+        /* 3. estrelas de campo (poucas: em campo profundo, quase não há) */
+        drawBackgroundStars(g, Math.round(clamp(2600 * areaScale, 1200, 3800)));
+
+        /* 4. galáxias distantes: centenas de manchas pequenas */
+        g.globalCompositeOperation = 'lighter';
+        var tiny = Math.round(clamp(470 * areaScale, 200, 660));
+        for (var t = 0; t < tiny; t++) {
+          var tx = Math.random() * W;
+          var ty = Math.random() * H;
+          var tr = rand(1.2, 4.2);
+          var ta = rand(0.05, 0.16);
+          blob(g, tx, ty, tr, pickGalaxyColor(), ta);
+        }
+
+        /* 5. galáxias médias */
+        var medium = Math.round(clamp(72 * areaScale, 32, 96));
+        for (var m = 0; m < medium; m++) {
+          var mx = Math.random() * W;
+          var my = Math.random() * H;
+          var mr = rand(5, 18);
+          var ma = rand(0.10, 0.26);
+          var kind = Math.random();
+          var color = pickGalaxyColor();
+          var rot = rand(0, TAU);
+          if (kind < 0.42) {
+            drawSpiral(g, mx, my, mr, rand(0.35, 0.8), rot, color, pickGalaxyColor(), ma);
+          } else if (kind < 0.72) {
+            drawElliptical(g, mx, my, mr, rand(0.5, 0.95), rot, color, ma);
+          } else if (kind < 0.87) {
+            drawEdgeOn(g, mx, my, mr * 1.5, rot, color, ma * 1.1);
+          } else {
+            drawIrregular(g, mx, my, mr, color, ma);
+          }
+        }
+
+        /* 6. três galáxias em destaque, fora do centro */
+        var hero = [
+          { fx: 0.30, fy: 0.34, r: 62, kind: 'spiral', rot: 0.5 },
+          { fx: 0.76, fy: 0.62, r: 44, kind: 'spiral', rot: 2.3 },
+          { fx: 0.62, fy: 0.20, r: 30, kind: 'edge', rot: 1.1 }
+        ];
+        for (var h = 0; h < hero.length; h++) {
+          var o = hero[h];
+          var hx = o.fx * W, hy = o.fy * H;
+          var hr = o.r * (Math.min(W, H) / 900);
+          var hc = pickGalaxyColor();
+          if (o.kind === 'spiral') {
+            drawSpiral(g, hx, hy, hr, rand(0.42, 0.62), o.rot, hc, pickGalaxyColor(), 0.38);
+            /* halo fraco em volta */
+            blob(g, hx, hy, hr * 2.1, hc, 0.05);
+          } else {
+            drawEdgeOn(g, hx, hy, hr * 1.5, o.rot, hc, 0.34);
+            blob(g, hx, hy, hr * 2.0, hc, 0.045);
+          }
+        }
+
+        /* 7. vinheta */
+        var vig = g.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.24, W * 0.5, H * 0.5, Math.max(W, H) * 0.82);
+        vig.addColorStop(0, 'rgba(2,3,6,0)');
+        vig.addColorStop(0.58, 'rgba(2,3,6,0.20)');
+        vig.addColorStop(1, 'rgba(1,2,4,0.64)');
+        g.fillStyle = vig;
+        g.fillRect(0, 0, W, H);
+
+        /* 8. grão */
+        if (!grainSprite) grainSprite = makeGrain();
+        var pattern = g.createPattern(grainSprite, 'repeat');
+        if (pattern) {
+          g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = 0.05;
+          g.fillStyle = pattern;
+          g.fillRect(0, 0, W, H);
+          g.globalAlpha = 1;
+          g.globalCompositeOperation = 'source-over';
+        }
+
+        return cv;
+      }
+
+      function buildLiveStars() {
+        liveStars = [];
+        var count = Math.round(clamp(10 + (W * H) / 300000, 10, 18));
+        for (var i = 0; i < count; i++) {
+          var bright = Math.pow(Math.random(), 1.4);
+          liveStars.push({
+            fx: clamp(rand(0, W), 4, W - 4) / W,
+            fy: clamp(rand(0, H), 4, H - 4) / H,
+            core: lerp(0.7, 1.5, bright),
+            glow: lerp(3.5, 11, bright),
+            alpha: lerp(0.45, 0.9, bright),
+            tint: Math.random() < 0.5 ? '255,238,214' : '216,230,255',
+            spikes: bright > 0.72 && Math.random() < 0.5,
+            period: rand(7000, 16000),
+            phase: rand(0, TAU)
+          });
+        }
+      }
+
+      function drawLiveStars(t) {
+        ctx.globalCompositeOperation = 'lighter';
+        for (var i = 0; i < liveStars.length; i++) {
+          var s = liveStars[i];
+          var x = s.fx * W, y = s.fy * H;
+          var tw = 0.9 + 0.1 * Math.sin(t / s.period * TAU + s.phase);
+          var alpha = s.alpha * tw;
+          ctx.globalAlpha = alpha;
+          var halo = makeHalo(s.tint);
+          var gs = s.glow * 2;
+          ctx.drawImage(halo, x - gs / 2, y - gs / 2, gs, gs);
+          if (s.spikes) {
+            var ss = 18 + s.core * 22;
+            ctx.globalAlpha = alpha * 0.38;
+            if (!spikeSprite) spikeSprite = makeSpike();
+            ctx.drawImage(spikeSprite, x - ss / 2, y - ss / 2, ss, ss);
+          }
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = 'rgba(255,252,247,1)';
+          ctx.beginPath();
+          ctx.arc(x, y, s.core * 0.5, 0, TAU);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      var REVEAL = 2200;
+
+      function draw(t) {
+        var reveal = reduced ? 1 : smooth(Math.min(1, (t - startTime) / REVEAL));
+
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#03050a';
+        ctx.fillRect(0, 0, W, H);
+
+        if (sky) {
+          var ox = Math.sin(t * 0.000035) * 1.3;
+          var oy = Math.cos(t * 0.000028) * 1.0;
+          ctx.globalAlpha = reveal;
+          ctx.drawImage(sky, ox, oy, W, H);
+          ctx.globalAlpha = 1;
+        }
+
+        drawLiveStars(t);
+
+        if (!reduced) {
+          var breathe = 0.008 + 0.004 * Math.sin(t * 0.00015);
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.fillStyle = 'rgba(52,64,96,1)';
+          ctx.globalAlpha = breathe * reveal;
+          ctx.fillRect(0, 0, W, H);
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'source-over';
+        }
+      }
+
+      function loop(now) { draw(now); raf = window.requestAnimationFrame(loop); }
+      function start() {
+        if (raf) window.cancelAnimationFrame(raf);
+        if (!startTime) startTime = performance.now();
+        raf = window.requestAnimationFrame(loop);
+      }
+
+      function rebuild() {
+        W = Math.max(1, window.innerWidth || container.clientWidth);
+        H = Math.max(1, window.innerHeight || container.clientHeight);
+        var cap = W > 1600 ? 1.5 : 2;
+        DPR = Math.min(window.devicePixelRatio || 1, cap);
+        SS = Math.max(DPR, 1.5);
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        canvas.style.width = W + 'px';
+        canvas.style.height = H + 'px';
+        areaScale = clamp((W * H) / (1440 * 900), 0.45, 1.3);
+
+        if (!startTime) startTime = performance.now();
+        sky = buildSky();
+        buildLiveStars();
+        draw(reduced ? 0 : performance.now());
+      }
+
+      var resizeTimer = null;
+      rebuild();
+
+      window.addEventListener('resize', function () {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(function () {
+          rebuild();
+          if (!reduced) start();
+        }, 220);
+      });
+
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          if (raf) window.cancelAnimationFrame(raf);
+          raf = 0;
+        } else if (!reduced) {
+          start();
+        }
+      });
+
+      if (!reduced) start(); else draw(0);
+    })();
+  </script>
+</body>
+</html>

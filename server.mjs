@@ -12,6 +12,7 @@ const previews = /^background-previews\/(?:preview-[a-z0-9-]+\.html|iframe-shell
 const agentFile = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?\.html$/;
 const agentDirectory = new URL('./public/fundos-agentes/', import.meta.url);
 const port = Number(process.env.FUNDOS_PORT || 4173);
+const host = process.env.FUNDOS_HOST || '127.0.0.1';
 
 const server = createServer(async (request, response) => {
   const path = request.url?.split('?')[0].slice(1) || 'index.html';
@@ -49,6 +50,6 @@ server.on('error', (error) => {
   console.error(`Falha ao iniciar o laboratório: ${error.message}`);
   process.exitCode = 1;
 });
-server.listen(port, '127.0.0.1', () => {
-  console.log(`Laboratório de Fundos disponível em http://127.0.0.1:${server.address().port}`);
+server.listen(port, host, () => {
+  console.log(`Laboratório de Fundos disponível em http://${host}:${server.address().port}`);
 });

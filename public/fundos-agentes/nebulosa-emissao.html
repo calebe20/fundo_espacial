@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#04060a" />
+  <title>Nebulosa de emissão — fundo espacial</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #04060a;
+    }
+    #space-bg {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      background: #04060a;
+    }
+    #space-bg canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div id="space-bg">
+    <canvas id="canvas" aria-hidden="true"></canvas>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var TAU = Math.PI * 2;
+      var container = document.getElementById('space-bg');
+      var canvas = document.getElementById('canvas');
+      var ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+
+      var W = 1, H = 1, DPR = 1, SS = 1.5, areaScale = 1;
+      var sky = null;
+      var liveStars = [];
+      var haloCache = Object.create(null);
+      var spikeSprite = null, grainSprite = null;
+      var startTime = 0, raf = 0;
+      var reduced = false;
+      try { reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { reduced = false; }
+
+      /* ------------------------------------------------------------ util */
+      function rand(a, b) { return a + Math.random() * (b - a); }
+      function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+      function lerp(a, b, t) { return a + (b - a) * t; }
+      function smooth(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+      function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5; }
+
+      function makeField(size, seed) {
+        var data = new Float32Array(size * size);
+        var s = (seed * 2654435761) % 4294967296 || 1;
+        for (var i = 0; i < data.length; i++) {
+          s ^= s << 13; s >>>= 0;
+          s ^= s >> 17;
+          s ^= s << 5; s >>>= 0;
+          data[i] = s / 4294967296;
+        }
+        return { size: size, data: data };
+      }
+      function sampleField(field, x, y) {
+        var size = field.size, d = field.data;
+        x = x % size; if (x < 0) x += size;
+        y = y % size; if (y < 0) y += size;
+        var x0 = x | 0, y0 = y | 0;
+        var x1 = x0 + 1 === size ? 0 : x0 + 1;
+        var y1 = y0 + 1 === size ? 0 : y0 + 1;
+        var tx = x - x0, ty = y - y0;
+        tx = tx * tx * (3 - 2 * tx);
+        ty = ty * ty * (3 - 2 * ty);
+        var top = d[y0 * size + x0] * (1 - tx) + d[y0 * size + x1] * tx;
+        var bottom = d[y1 * size + x0] * (1 - tx) + d[y1 * size + x1] * tx;
+        return top * (1 - ty) + bottom * ty;
+      }
+      function fbm(field, x, y, octaves) {
+        var sum = 0, norm = 0, amp = 0.5, freq = 1;
+        for (var i = 0; i < octaves; i++) {
+          sum += amp * sampleField(field, x * freq, y * freq);
+          norm += amp;
+          amp *= 0.5;
+          freq *= 2.07;
+        }
+        return sum / norm;
+      }
+      function ridged(field, x, y, octaves) {
+        var sum = 0, norm = 0, amp = 0.5, freq = 1;
+        for (var i = 0; i < octaves; i++) {
+          var v = 1 - Math.abs(2 * sampleField(field, x * freq, y * freq) - 1);
+          sum += amp * v * v;
+          norm += amp;
+          amp *= 0.5;
+          freq *= 2.11;
+        }
+        return sum / norm;
+      }
+
+      /* fator para manter a mesma textura aparente em qualquer tamanho de tela */
+      function texScale() { return 900 / Math.min(W, H); }
+
+      var fieldCloud = makeField(128, 5);
+      var fieldShape = makeField(128, 23);
+      var fieldFilament = makeField(256, 41);
+      var fieldSpecies = makeField(64, 59);
+      var fieldDust = makeField(256, 71);
+
+      var cloud = null, filaments = null, dust = null, speciesA = null, speciesB = null;
+
+      /* nebulosa: elipse inclinada, longe do centro, borda irregular */
+      var NEB = { x: 0.60, y: 0.46, rx: 0.52, ry: 0.40, angle: -0.40 };
+
+      function cloudShape(x, y) {
+        var S = Math.min(W, H);
+        var cx = NEB.x * W, cy = NEB.y * H;
+        var dx = (x - cx) / (NEB.rx * S);
+        var dy = (y - cy) / (NEB.ry * S);
+        var ca = Math.cos(NEB.angle), sa = Math.sin(NEB.angle);
+        var u = dx * ca + dy * sa;
+        var v = -dx * sa + dy * ca;
+        var r = Math.sqrt(u * u + v * v);
+        /* núcleo alongado: mais largo no eixo maior */
+        return Math.exp(-Math.pow(r, 2.1) * 1.5);
+      }
+
+      function makeMap(step) {
+        return { step: step, w: Math.ceil(W / step) + 2, h: Math.ceil(H / step) + 2, data: null };
+      }
+      function sampleMap(map, x, y) {
+        var gx = clamp(x / map.step, 0, map.w - 1.001);
+        var gy = clamp(y / map.step, 0, map.h - 1.001);
+        var x0 = gx | 0, y0 = gy | 0;
+        var tx = gx - x0, ty = gy - y0;
+        var d = map.data, w = map.w;
+        var top = d[y0 * w + x0] * (1 - tx) + d[y0 * w + x0 + 1] * tx;
+        var bottom = d[(y0 + 1) * w + x0] * (1 - tx) + d[(y0 + 1) * w + x0 + 1] * tx;
+        return top * (1 - ty) + bottom * ty;
+      }
+
+      function buildMaps() {
+        var x, y, i, wx, wy, shape, clump, fil;
+
+        /* nuvem principal */
+        cloud = makeMap(6);
+        cloud.data = new Float32Array(cloud.w * cloud.h);
+        filaments = makeMap(4);
+        filaments.data = new Float32Array(filaments.w * filaments.h);
+
+        for (y = 0; y < cloud.h; y++) {
+          for (x = 0; x < cloud.w; x++) {
+            wx = x * cloud.step; wy = y * cloud.step;
+            shape = cloudShape(wx, wy);
+            if (shape < 0.002) { cloud.data[y * cloud.w + x] = 0; continue; }
+            /* borda recortada: ruído em várias escalas deforma o envelope */
+            var K = texScale();
+            clump = fbm(fieldCloud, wx * 0.0026 * K, wy * 0.0026 * K, 4);
+            var bite = 0.40 + 1.25 * clump;
+            cloud.data[y * cloud.w + x] = clamp(Math.pow(shape, 0.85) * bite * smooth(shape / 0.10), 0, 1.3);
+          }
+        }
+
+        for (y = 0; y < filaments.h; y++) {
+          for (x = 0; x < filaments.w; x++) {
+            wx = x * filaments.step; wy = y * filaments.step;
+            var dens = sampleMap(cloud, wx, wy);
+            fil = ridged(fieldFilament, wx * 0.0038 * K + 17, wy * 0.0038 * K + 29, 4) * smooth(dens / 0.12);
+            filaments.data[y * filaments.w + x] = clamp(Math.pow(fil, 2.2) * clamp(dens, 0, 1.2), 0, 1);
+          }
+        }
+
+        /* zonas de espécies: H-alfa (rosa), O-III (verde-azulado), reflexão (azul) */
+        speciesA = makeMap(8);
+        speciesA.data = new Float32Array(speciesA.w * speciesA.h);
+        speciesB = makeMap(8);
+        speciesB.data = new Float32Array(speciesB.w * speciesB.h);
+        for (y = 0; y < speciesA.h; y++) {
+          for (x = 0; x < speciesA.w; x++) {
+            wx = x * speciesA.step; wy = y * speciesA.step;
+            speciesA.data[y * speciesA.w + x] = fbm(fieldSpecies, wx * 0.0019 * K, wy * 0.0019 * K, 3);
+            speciesB.data[y * speciesB.w + x] = fbm(fieldSpecies, wx * 0.0024 * K + 57, wy * 0.0024 * K + 31, 3);
+          }
+        }
+
+        /* poeira escura entrelaçada */
+        dust = makeMap(4);
+        dust.data = new Float32Array(dust.w * dust.h);
+        for (y = 0; y < dust.h; y++) {
+          for (x = 0; x < dust.w; x++) {
+            wx = x * dust.step; wy = y * dust.step;
+            var dd = sampleMap(cloud, wx, wy);
+            var fade = smooth(dd / 0.14);
+            if (fade <= 0.001) { dust.data[y * dust.w + x] = 0; continue; }
+            var lane = ridged(fieldDust, wx * 0.0032 * K + 7, wy * 0.0032 * K + 51, 4);
+            var center = Math.exp(-Math.pow((wy - (NEB.y * H + (wx - NEB.x * W) * 0.22)) / (Math.min(W, H) * 0.13), 2));
+            dust.data[y * dust.w + x] = clamp(Math.pow(lane, 2.7) * (0.45 + center * 0.9) * clamp(dd, 0, 1.1) * fade, 0, 1);
+          }
+        }
+      }
+
+      function lowCanvas(w, h) {
+        var cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w));
+        cv.height = Math.max(1, Math.round(h));
+        return cv;
+      }
+
+      function paintLow(target, sx, painter, mode) {
+        var w = Math.max(2, Math.round(W / sx));
+        var h = Math.max(2, Math.round(H / sx));
+        var cv = lowCanvas(w, h);
+        var g = cv.getContext('2d');
+        var img = g.createImageData(w, h);
+        var d = img.data;
+        painter(d, w, h, sx);
+        g.putImageData(img, 0, 0);
+        target.imageSmoothingEnabled = true;
+        if ('imageSmoothingQuality' in target) target.imageSmoothingQuality = 'high';
+        target.globalCompositeOperation = mode || 'lighter';
+        target.drawImage(cv, 0, 0, W, H);
+        target.globalCompositeOperation = 'source-over';
+      }
+
+      function makeHalo(rgb) {
+        if (haloCache[rgb]) return haloCache[rgb];
+        var S = 128, c = S / 2;
+        var cv = lowCanvas(S, S);
+        var g = cv.getContext('2d');
+        var grad = g.createRadialGradient(c, c, 0, c, c, c);
+        grad.addColorStop(0, 'rgba(' + rgb + ',1)');
+        grad.addColorStop(0.05, 'rgba(' + rgb + ',0.75)');
+        grad.addColorStop(0.16, 'rgba(' + rgb + ',0.16)');
+        grad.addColorStop(0.4, 'rgba(' + rgb + ',0.035)');
+        grad.addColorStop(1, 'rgba(' + rgb + ',0)');
+        g.fillStyle = grad;
+        g.fillRect(0, 0, S, S);
+        haloCache[rgb] = cv;
+        return cv;
+      }
+
+      function makeSpike() {
+        var S = 256, c = S / 2;
+        var cv = lowCanvas(S, S);
+        var g = cv.getContext('2d');
+        g.globalCompositeOperation = 'lighter';
+        for (var i = 0; i < 2; i++) {
+          g.save();
+          g.translate(c, c);
+          g.rotate(i * Math.PI / 2);
+          var grad = g.createLinearGradient(-c, 0, c, 0);
+          grad.addColorStop(0, 'rgba(255,255,255,0)');
+          grad.addColorStop(0.3, 'rgba(220,232,255,0.04)');
+          grad.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+          grad.addColorStop(0.7, 'rgba(220,232,255,0.04)');
+          grad.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = grad;
+          g.fillRect(-c, -0.55, S, 1.1);
+          g.restore();
+        }
+        return cv;
+      }
+
+      function makeGrain() {
+        var S = 160;
+        var cv = lowCanvas(S, S);
+        var g = cv.getContext('2d');
+        var img = g.createImageData(S, S);
+        var d = img.data;
+        for (var i = 0; i < d.length; i += 4) {
+          d[i] = d[i + 1] = d[i + 2] = 255;
+          d[i + 3] = Math.round(Math.random() * 24);
+        }
+        g.putImageData(img, 0, 0);
+        return cv;
+      }
+
+      function drawBackgroundStars(g, count) {
+        g.globalCompositeOperation = 'lighter';
+        var tints = ['243,246,255', '210,226,255', '255,240,214'];
+        for (var t = 0; t < tints.length; t++) {
+          g.fillStyle = 'rgb(' + tints[t] + ')';
+          var per = Math.ceil(count / tints.length);
+          for (var i = 0; i < per; i++) {
+            var x = Math.random() * W;
+            var y = Math.random() * H;
+            var b = Math.pow(Math.random(), 3.2);
+            var size = 0.42 + b * 0.95;
+            g.globalAlpha = clamp(0.05 + b * 0.8, 0, 0.9);
+            g.fillRect(x, y, size, size);
+          }
+        }
+        g.globalAlpha = 1;
+      }
+
+      function buildSky() {
+        var cv = lowCanvas(W * SS, H * SS);
+        var g = cv.getContext('2d');
+        g.scale(SS, SS);
+        g.globalCompositeOperation = 'source-over';
+
+        /* 1. fundo profundo */
+        var base = g.createLinearGradient(0, 0, W * 0.45, H);
+        base.addColorStop(0, '#03050a');
+        base.addColorStop(0.6, '#04060c');
+        base.addColorStop(1, '#05080e');
+        g.fillStyle = base;
+        g.fillRect(0, 0, W, H);
+
+        buildMaps();
+
+        /* 2. estrelas de fundo */
+        drawBackgroundStars(g, Math.round(clamp(6500 * areaScale, 2600, 9000)));
+
+        /* 3. gás: halo difuso + filamentos + zonas coloridas numa única passada */
+        paintLow(g, 3, function (d, w, h, sx) {
+          for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+              var wx = x * sx, wy = y * sx;
+              var c = sampleMap(cloud, wx, wy);
+              if (c < 0.003) continue;
+              c *= smooth(c / 0.08);
+
+              var fil = sampleMap(filaments, wx, wy);
+              var spA = sampleMap(speciesA, wx, wy);
+              var spB = sampleMap(speciesB, wx, wy);
+
+              /* H-alfa: rosa profundo, reforçado nos filamentos */
+              var hAlpha = Math.pow(c, 1.55) * (0.09 + 1.45 * Math.pow(fil, 1.15));
+              /* O-III: manchas verde-petróleo em zonas contíguas */
+              var oiii = Math.pow(c, 1.8) * smooth((spA - 0.50) * 3.4) * (0.12 + 0.62 * fil);
+              /* poeira avermelhada difusa nas bordas externas */
+              var warm = Math.pow(c, 2.4) * (1 - smooth((spB - 0.35) * 2.4)) * 0.11;
+              /* reflexão azul: região pequena, sem virar mancha roxa */
+              var blue = Math.pow(c, 2.6) * smooth((spB - 0.66) * 4.4) * 0.07;
+
+              /* frente de ionização: borda luminosa estreita de um dos lados */
+              var shape = cloudShape(wx, wy);
+              var rim = Math.exp(-Math.pow((shape - 0.16) / 0.055, 2)) * (0.45 + 0.75 * sampleMap(filaments, wx, wy));
+
+              var total = hAlpha + oiii + warm + blue;
+              if (total < 0.002) { continue; }
+
+              var r = (196 * hAlpha + 56 * oiii + 150 * warm + 74 * blue) / total;
+              var gg = (92 * hAlpha + 134 * oiii + 88 * warm + 104 * blue) / total;
+              var b = (108 * hAlpha + 128 * oiii + 82 * warm + 176 * blue) / total;
+              /* a borda clareia e esquenta levemente, como nas fotos de emissão */
+              var rimMix = clamp(rim * 0.85, 0, 1);
+              r = r * (1 - rimMix) + 238 * rimMix;
+              gg = gg * (1 - rimMix) + 196 * rimMix;
+              b = b * (1 - rimMix) + 186 * rimMix;
+
+              var i = (y * w + x) * 4;
+              d[i] = r;
+              d[i + 1] = gg;
+              d[i + 2] = b;
+              d[i + 3] = clamp((total * 0.86 + rim * 0.06), 0, 1) * 255;
+            }
+          }
+        });
+
+        /* 4. núcleo luminoso de filamentos (rosa pálido) */
+        paintLow(g, 2.5, function (d, w, h, sx) {
+          for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+              var wx = x * sx, wy = y * sx;
+              var fil = sampleMap(filaments, wx, wy);
+              if (fil < 0.55) continue;
+              var c = sampleMap(cloud, wx, wy);
+              var a = Math.pow((fil - 0.55) / 0.45, 2.0) * clamp(c, 0, 1) * 0.20;
+              if (a < 0.002) continue;
+              var i = (y * w + x) * 4;
+              d[i] = 236;
+              d[i + 1] = 178;
+              d[i + 2] = 170;
+              d[i + 3] = clamp(a, 0, 1) * 255;
+            }
+          }
+        });
+
+        /* 5. poeira escura entrelaçada */
+        paintLow(g, 1.8, function (d, w, h, sx) {
+          for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+              var a = Math.pow(clamp(sampleMap(dust, x * sx, y * sx), 0, 1), 0.9) * 0.88;
+              if (a < 0.004) continue;
+              var i = (y * w + x) * 4;
+              d[i] = 7;
+              d[i + 1] = 6;
+              d[i + 2] = 9;
+              d[i + 3] = clamp(a, 0, 1) * 255;
+            }
+          }
+        }, 'source-over');
+
+        /* 6. estrelas jovens embutidas na nebulosa */
+        g.globalCompositeOperation = 'lighter';
+        var clusterX = NEB.x * W - W * 0.03;
+        var clusterY = NEB.y * H - H * 0.05;
+        for (var s = 0; s < 240; s++) {
+          var sx2 = clusterX + gauss() * Math.min(W, H) * 0.20;
+          var sy2 = clusterY + gauss() * Math.min(W, H) * 0.16;
+          var b2 = Math.pow(Math.random(), 2.2);
+          var size2 = 0.5 + b2 * 1.4;
+          g.fillStyle = Math.random() < 0.5 ? 'rgb(226,238,255)' : 'rgb(255,235,220)';
+          g.globalAlpha = clamp(0.2 + b2 * 0.8, 0, 0.95);
+          g.fillRect(sx2, sy2, size2, size2);
+        }
+        g.globalAlpha = 1;
+
+        /* 7. vinheta */
+        var vig = g.createRadialGradient(W * 0.58, H * 0.45, Math.min(W, H) * 0.20, W * 0.5, H * 0.5, Math.max(W, H) * 0.82);
+        vig.addColorStop(0, 'rgba(2,3,6,0)');
+        vig.addColorStop(0.55, 'rgba(2,3,6,0.22)');
+        vig.addColorStop(1, 'rgba(1,2,4,0.66)');
+        g.fillStyle = vig;
+        g.fillRect(0, 0, W, H);
+
+        /* 8. grão */
+        if (!grainSprite) grainSprite = makeGrain();
+        var pattern = g.createPattern(grainSprite, 'repeat');
+        if (pattern) {
+          g.globalCompositeOperation = 'lighter';
+          g.globalAlpha = 0.05;
+          g.fillStyle = pattern;
+          g.fillRect(0, 0, W, H);
+          g.globalAlpha = 1;
+          g.globalCompositeOperation = 'source-over';
+        }
+
+        return cv;
+      }
+
+      function buildLiveStars() {
+        liveStars = [];
+        var count = Math.round(clamp(14 + (W * H) / 190000, 14, 24));
+        for (var i = 0; i < count; i++) {
+          var inNebula = Math.random() < 0.55;
+          var x = inNebula ? NEB.x * W + gauss() * W * 0.30 : rand(0, W);
+          var y = inNebula ? NEB.y * H + gauss() * H * 0.26 : rand(0, H);
+          var bright = Math.pow(Math.random(), 0.7);
+          liveStars.push({
+            fx: clamp(x, 4, W - 4) / W,
+            fy: clamp(y, 4, H - 4) / H,
+            core: lerp(0.7, 1.5, bright),
+            glow: lerp(4, 12, bright),
+            alpha: lerp(0.5, 0.95, bright),
+            tint: Math.random() < 0.45 ? '255,230,214' : '220,232,255',
+            spikes: bright > 0.7 && Math.random() < 0.5,
+            period: rand(7000, 16000),
+            phase: rand(0, TAU)
+          });
+        }
+      }
+
+      function drawLiveStars(t) {
+        ctx.globalCompositeOperation = 'lighter';
+        for (var i = 0; i < liveStars.length; i++) {
+          var s = liveStars[i];
+          var x = s.fx * W, y = s.fy * H;
+          var tw = 0.9 + 0.1 * Math.sin(t / s.period * TAU + s.phase);
+          var alpha = s.alpha * tw;
+          ctx.globalAlpha = alpha;
+          var halo = makeHalo(s.tint);
+          var gs = s.glow * 2;
+          ctx.drawImage(halo, x - gs / 2, y - gs / 2, gs, gs);
+          if (s.spikes) {
+            var ss = 18 + s.core * 22;
+            ctx.globalAlpha = alpha * 0.4;
+            if (!spikeSprite) spikeSprite = makeSpike();
+            ctx.drawImage(spikeSprite, x - ss / 2, y - ss / 2, ss, ss);
+          }
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = 'rgba(255,252,247,1)';
+          ctx.beginPath();
+          ctx.arc(x, y, s.core * 0.5, 0, TAU);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      var REVEAL = 2000;
+
+      function draw(t) {
+        var reveal = reduced ? 1 : smooth(Math.min(1, (t - startTime) / REVEAL));
+
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#04060a';
+        ctx.fillRect(0, 0, W, H);
+
+        if (sky) {
+          var ox = Math.sin(t * 0.00003) * 1.2;
+          var oy = Math.cos(t * 0.000025) * 0.9;
+          ctx.globalAlpha = reveal;
+          ctx.drawImage(sky, ox, oy, W, H);
+          ctx.globalAlpha = 1;
+        }
+
+        drawLiveStars(t);
+
+        /* respiração luminosa do gás, quase imperceptível */
+        if (!reduced) {
+          var breathe = 0.008 + 0.005 * Math.sin(t * 0.00012);
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.fillStyle = 'rgba(92,58,72,1)';
+          ctx.globalAlpha = breathe * reveal;
+          ctx.fillRect(0, 0, W, H);
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'source-over';
+        }
+      }
+
+      function loop(now) { draw(now); raf = window.requestAnimationFrame(loop); }
+      function start() {
+        if (raf) window.cancelAnimationFrame(raf);
+        if (!startTime) startTime = performance.now();
+        raf = window.requestAnimationFrame(loop);
+      }
+
+      function rebuild() {
+        W = Math.max(1, window.innerWidth || container.clientWidth);
+        H = Math.max(1, window.innerHeight || container.clientHeight);
+        var cap = W > 1600 ? 1.5 : 2;
+        DPR = Math.min(window.devicePixelRatio || 1, cap);
+        SS = Math.max(DPR, 1.5);
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        canvas.style.width = W + 'px';
+        canvas.style.height = H + 'px';
+        areaScale = clamp((W * H) / (1440 * 900), 0.45, 1.3);
+
+        if (!startTime) startTime = performance.now();
+        sky = buildSky();
+        buildLiveStars();
+        draw(reduced ? 0 : performance.now());
+      }
+
+      var resizeTimer = null;
+      rebuild();
+
+      window.addEventListener('resize', function () {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(function () {
+          rebuild();
+          if (!reduced) start();
+        }, 220);
+      });
+
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          if (raf) window.cancelAnimationFrame(raf);
+          raf = 0;
+        } else if (!reduced) {
+          start();
+        }
+      });
+
+      if (!reduced) start(); else draw(0);
+    })();
+  </script>
+</body>
+</html>
