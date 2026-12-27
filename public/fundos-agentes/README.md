@@ -12,9 +12,12 @@ Recarregue o laboratório para ver o arquivo em **Fundos dos agentes**. As cópi
 
 Todos são arquivos autônomos (CSS e JS embutidos), sem imagens externas: a cena é desenhada em canvas na primeira carga e depois só é composta, então o custo por quadro é baixo.
 
-- **`via-lactea.html`** — céu noturno com a Via Láctea atravessando o quadro: granulação de dezenas de milhares de estrelas, poeira interestelar em filamentos escuros, núcleo morno e brilho difuso. Movimento quase nulo e estrelas brilhantes cintilando devagar.
-- **`nebulosa-emissao.html`** — nebulosa de emissão em rosa dessaturado com frente de ionização, poeira escura entrelaçada e aglomerado de estrelas jovens embutido.
+- **`campo-estrelas.html`** — campo de estrelas esparsas sobre céu quase preto, bem discreto.
 - **`campo-profundo.html`** — campo profundo com centenas de galáxias (espirais, elípticas, de perfil e irregulares), estrelas de campo esparsas e véu de cirros interestelares.
+- **`nebulosa-calma.html`** — céu calmo com halo tênue e pontuações de estrelas, sem objeto em destaque.
+- **`nebulosa-emissao.html`** — nebulosa de emissão em rosa dessaturado com frente de ionização, poeira escura entrelaçada e aglomerado de estrelas jovens embutido.
+- **`via-lactea.html`** — faixa da Via Láctea bem suave, quase imperceptível, só com a granulação das estrelas.
+- **`via-lactea-densa.html`** — Via Láctea ocupando o quadro: dezenas de milhares de estrelas, poeira interestelar em filamentos escuros, núcleo morno e brilho difuso.
 
 ### Cuidados de qualidade que devem ser mantidos
 
