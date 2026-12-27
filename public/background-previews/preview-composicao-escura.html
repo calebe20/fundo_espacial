@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Composição Escura</title>
+  <script src="/background-previews/composition-pieces.js"></script>
+  <style>
+    :root { color-scheme: dark; background: #010102; }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #010102; }
+    #space-bg {
+      position: fixed; inset: 0; z-index: 0;
+      pointer-events: none; isolation: isolate; background: #010102;
+    }
+    #space-bg > canvas {
+      position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+    }
+    #base-canvas { z-index: 0; }
+    /* Camada mais distante: Véu de Cinábrio + Deriva de Âmbar. */
+    #nebula-canvas { z-index: 1; pointer-events: none; }
+    #rings-canvas { z-index: 2; }
+    #mid-fx-canvas { z-index: 3; }
+    #space-canvas { z-index: 4; }
+    #meteor-canvas { z-index: 5; }
+    #vignette {
+      position: absolute; inset: 0; z-index: 6; pointer-events: none;
+      background:
+        radial-gradient(ellipse 75% 70% at 50% 48%, transparent 0%, rgba(0, 0, 2, 0.06) 50%, rgba(0, 0, 2, 0.35) 80%, rgba(0, 0, 2, 0.82) 100%),
+        linear-gradient(to bottom, rgba(0, 0, 3, 0.12) 0%, transparent 15%, transparent 82%, rgba(0, 0, 3, 0.18) 100%);
+      opacity: 0.92;
+    }
+    #compose-label {
+      position: fixed; left: 16px; bottom: 14px; z-index: 20; pointer-events: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.38);
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      padding: 5px 8px; border-radius: 999px; backdrop-filter: blur(4px);
+      max-width: calc(100% - 32px);
+    }
+    @media (prefers-reduced-motion: reduce) { #vignette { opacity: 0.88; } }
+  </style>
+</head>
+<body>
+  <div id="space-bg" aria-hidden="true">
+    <canvas id="base-canvas"></canvas>
+    <canvas id="nebula-canvas"></canvas>
+    <canvas id="rings-canvas"></canvas>
+    <canvas id="mid-fx-canvas"></canvas>
+    <canvas id="space-canvas"></canvas>
+    <canvas id="meteor-canvas"></canvas>
+    <div id="vignette"></div>
+  </div>
+  <div id="compose-label">Composição Escura</div>
+
+  <script>
+  (() => {
+    'use strict';
+
+    const PIECES = window.CompositionPieces;
+    if (!PIECES) return;
+
+    const CONFIG = {
+      name: 'Composição Escura',
+      reference: 'mimo_v2',
+        baseColor: '#010102',
+      pieces: {
+        // Nebulosa Véu de Cinábrio (GLM), em camada atmosférica discreta.
+        nebula: { enabled: true, opacity: 0.9, speed: 0.2, cx: 0.84, cy: 0.2, scale: 0.55 },
+        // Deriva de Âmbar (Sonnet_5_V2), faixa estelar quase imperceptível.
+        amberDrift: { enabled: true, opacity: 0.055, speed: 0.03, cx: 0.5, cy: 0.5, scale: 0.55 },
+        // Galáxias trazidas do Espaço Pro, pequenas e muito distantes.
+        galaxies: { enabled: true, count: 4, opacity: 0.52, sizeScale: 0.035, speed: 0.00000055 },
+        // Estrelas quentes do composer_ember + pulsar ocasional.
+        emberStars: { enabled: true, count: 260, opacity: 0.62, speed: 0.0000008 },
+        // Campo denso de microestrelas inspirado no Qwen3.7_plus.
+        denseStars: { enabled: true, count: 5000, opacity: 0.5, speed: 0.00000035 },
+        // Amostra das estrelas do Space 2, com a mesma deriva para a esquerda.
+        space2Stars: { enabled: true, count: 1300, opacity: 0.58 },
+        pulsar: { enabled: true, opacity: 0.7, firstDelay: 9000, intervalMin: 18000, intervalMax: 42000 },
+        // Anel como detalhe distante, discreto e de rotação muito lenta.
+        rings: { enabled: true, radiusScale: 0.022, opacity: 0.5, cx: 0.84, cy: 0.18, speedScale: 0.25 },
+        // Enxame dourado pequeno, acima do eixo central.
+        goldSwarm: { enabled: true, opacity: 0.28, cx: 0.5, cy: 0.25, radiusScale: 0.0333333333 },
+        honeycomb: { enabled: true, opacity: 0.68, cx: 0.5, cy: 0.48, scale: 0.36, speed: 0.2 },
+        // Lente/anel circular como detalhe lateral, sem dominar o centro.
+        lens: { enabled: true, opacity: 0.62, cx: 0.18, cy: 0.76, radiusScale: 0.015, driftX: -0.000001 },
+        // Pequenos planetas espalhados, todos derivando lentamente para a esquerda.
+        planets: { enabled: true, count: 5, ringedCount: 3, opacity: 0.42, sizeScale: 0.009, speed: 0.00000225 },
+        meteor: { enabled: true, opacity: 0.9 },
+      },
+    };
+
+    const baseCanvas = document.getElementById('base-canvas');
+    const nebulaCanvas = document.getElementById('nebula-canvas');
+    const ringsCanvas = document.getElementById('rings-canvas');
+    const midFxCanvas = document.getElementById('mid-fx-canvas');
+    const canvas = document.getElementById('space-canvas');
+    const meteorCanvas = document.getElementById('meteor-canvas');
+    const label = document.getElementById('compose-label');
+    const motionQ = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    const baseCtx = baseCanvas.getContext('2d', { alpha: false, desynchronized: true });
+    const nebulaCtx = nebulaCanvas.getContext('2d', { alpha: true, desynchronized: true });
+    const ringsCtx = ringsCanvas.getContext('2d', { alpha: true, desynchronized: true });
+    const midFxCtx = midFxCanvas.getContext('2d', { alpha: true, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
+    const meteorCtx = meteorCanvas.getContext('2d', { alpha: true, desynchronized: true });
+    if (!baseCtx || !nebulaCtx || !ringsCtx || !midFxCtx || !ctx || !meteorCtx) return;
+
+    const TAU = Math.PI * 2;
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const wrap = (v, m) => ((v % m) + m) % m;
+    const lerp = (a, b, t) => a + (b - a) * t;
+
+    const pieceState = {};
+    let W = 1;
+    let H = 1;
+    let dpr = 1;
+    let resTimer = 0;
+    let starLayers = [];
+    let clusters = [];
+    let reduced = motionQ.matches;
+    let raf = 0;
+    let lastT = 0;
+    let elapsed = 0;
+    let paused = false;
+    const ptr = { x: 0, y: 0, tx: 0, ty: 0 };
+
+    function buildBackground() {
+      baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      baseCtx.fillStyle = '#010102';
+      baseCtx.fillRect(0, 0, W, H);
+      const g1 = baseCtx.createRadialGradient(W * 0.52, H * 0.46, 0, W * 0.52, H * 0.46, Math.max(W, H) * 0.58);
+      g1.addColorStop(0, 'rgba(12,10,22,0.35)');
+      g1.addColorStop(0.5, 'rgba(8,7,16,0.12)');
+      g1.addColorStop(1, 'rgba(0,0,0,0)');
+      baseCtx.fillStyle = g1;
+      baseCtx.fillRect(0, 0, W, H);
+      const g2 = baseCtx.createRadialGradient(W * 0.78, H * 0.25, 0, W * 0.78, H * 0.25, Math.max(W, H) * 0.42);
+      g2.addColorStop(0, 'rgba(8,10,18,0.18)');
+      g2.addColorStop(1, 'rgba(0,0,0,0)');
+      baseCtx.fillStyle = g2;
+      baseCtx.fillRect(0, 0, W, H);
+    }
+
+    function fitCanvas(cvs, c) {
+      cvs.width = Math.max(1, Math.round(W * dpr));
+      cvs.height = Math.max(1, Math.round(H * dpr));
+      cvs.style.width = W + 'px';
+      cvs.style.height = H + 'px';
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function initClusters() {
+      clusters = [];
+      const count = clamp(Math.floor((W * H) / 350000), 1, 4);
+      for (let i = 0; i < count; i++) {
+        const cx = rand(W * 0.08, W * 0.92);
+        const cy = rand(H * 0.08, H * 0.92);
+        const spread = rand(35, 90);
+        const members = Math.floor(rand(18, 55));
+        const stars = [];
+        for (let j = 0; j < members; j++) {
+          const a = rand(0, TAU);
+          const d = Math.pow(rand(0, 1), 0.7) * spread;
+          stars.push({
+            x: cx + Math.cos(a) * d,
+            y: cy + Math.sin(a) * d * rand(0.6, 1.0),
+            size: rand(0.3, 1.0),
+            alpha: rand(0.08, 0.45),
+            phase: rand(0, TAU),
+            twSpd: rand(0.4, 1.2),
+          });
+        }
+        clusters.push({ cx, cy, spread, stars });
+      }
+    }
+
+    function initStars() {
+      const areaScale = clamp((W * H) / (1920 * 1080), 0.45, 1.4);
+      const palettes = [
+        ['#b4bed4', '#c2cce2', '#a8b4cc', '#bcc8da'],
+        ['#d4dce8', '#e0e8f0', '#ccd6e6', '#e2e6ec'],
+        ['#ffffff', '#f4f0e8', '#e8eef8', '#f8f4ec'],
+        ['#fff0d8', '#ffe4c0', '#f0e8d0', '#fff4e0'],
+        ['#d0e8ff', '#c4dcf8', '#e8f0ff', '#cce4ff'],
+      ];
+      const defs = [
+        { count: 4200, sz: [0.22, 0.58], spd: 0.6, op: 0.16, px: 0.8, tw: [0.2, 0.55], pl: 0 },
+        { count: 2800, sz: [0.38, 0.92], spd: 1.4, op: 0.28, px: 2.2, tw: [0.35, 0.85], pl: 1 },
+        { count: 1200, sz: [0.55, 1.3], spd: 2.8, op: 0.44, px: 5.0, tw: [0.5, 1.2], pl: 2 },
+        { count: 380, sz: [0.85, 1.85], spd: 5.5, op: 0.62, px: 9.0, tw: [0.7, 1.6], pl: 3 },
+        { count: 90, sz: [1.4, 2.8], spd: 9.0, op: 0.8, px: 14, tw: [0.9, 2.0], pl: 4 },
+      ];
+      starLayers = defs.map((d, li) => {
+        const n = Math.round(d.count * areaScale);
+        const stars = new Array(n);
+        const pal = palettes[d.pl];
+        for (let i = 0; i < n; i++) {
+          const sz = rand(d.sz[0], d.sz[1]);
+          stars[i] = {
+            x: Math.random() * W,
+            y: Math.random() * H,
+            size: sz,
+            color: pal[(Math.random() * pal.length) | 0],
+            phase: rand(0, TAU),
+            twSpd: rand(d.tw[0], d.tw[1]),
+            intensity: rand(0.68, 1.15),
+            flare: li >= 3 && sz > 1.4 && Math.random() < (li === 4 ? 0.35 : 0.12),
+            brightVar: Math.pow(rand(0.3, 1.0), 0.5),
+          };
+        }
+        return { ...d, stars, offX: 0, offY: 0, vy: rand(-0.18, 0.18) };
+      });
+    }
+
+    function drawStars() {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let li = 0; li < starLayers.length; li++) {
+        const l = starLayers[li];
+        const mx = ptr.x * l.px;
+        const my = ptr.y * l.px;
+        const lP = reduced ? 1 : 0.97 + 0.03 * Math.sin(elapsed * (0.18 + li * 0.06));
+        for (let i = 0; i < l.stars.length; i++) {
+          const s = l.stars[i];
+          const x = wrap(s.x - l.offX + mx, W);
+          const y = wrap(s.y + l.offY + my, H);
+          const tw = reduced ? 0.85 : 0.6 + 0.4 * Math.sin(elapsed * s.twSpd + s.phase);
+          const alpha = Math.min(1, l.op * s.intensity * s.brightVar * lP * Math.max(0.14, tw));
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = s.color;
+          if (s.size < 0.85) ctx.fillRect(x, y, s.size, s.size);
+          else { ctx.beginPath(); ctx.arc(x, y, s.size * 0.48, 0, TAU); ctx.fill(); }
+          if (s.flare && s.size > 1.3) {
+            const fl = s.size * 2.8;
+            ctx.globalAlpha = alpha * 0.14;
+            ctx.fillStyle = '#dce8f8';
+            ctx.fillRect(x - fl, y - 0.25, fl * 2, 0.5);
+            ctx.fillRect(x - 0.25, y - fl, 0.5, fl * 2);
+            ctx.globalAlpha = alpha * 0.06;
+            ctx.beginPath();
+            ctx.arc(x, y, s.size * 2.2, 0, TAU);
+            ctx.fill();
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function drawClusters() {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (const cl of clusters) {
+        const px = ptr.x * 3.5;
+        const py = ptr.y * 2.5;
+        for (const s of cl.stars) {
+          const tw = reduced ? 0.82 : 0.55 + 0.45 * Math.sin(elapsed * s.twSpd + s.phase);
+          ctx.globalAlpha = s.alpha * Math.max(0.12, tw);
+          ctx.fillStyle = '#d8e2f2';
+          ctx.fillRect(s.x + px, s.y + py, s.size, s.size);
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+    }
+
+    function renderStars() {
+      ctx.clearRect(0, 0, W, H);
+      drawStars();
+      drawClusters();
+      PIECES.drawDenseStars(ctx, pieceState, W, H, elapsed, reduced, CONFIG.pieces.denseStars);
+      PIECES.drawSpace2Stars(ctx, pieceState, W, H, elapsed, reduced, CONFIG.pieces.space2Stars);
+      PIECES.drawEmberStars(ctx, pieceState, W, H, elapsed, reduced, CONFIG.pieces.emberStars);
+      PIECES.drawPulsar(ctx, pieceState, W, H, performance.now(), reduced, CONFIG.pieces.pulsar);
+    }
+
+    function renderFx(now) {
+      PIECES.drawNebula(nebulaCtx, pieceState, W, H, now, reduced, CONFIG.pieces.nebula);
+      PIECES.drawGalaxies(nebulaCtx, pieceState, W, H, now, reduced, CONFIG.pieces.galaxies);
+      PIECES.drawAmberDrift(nebulaCtx, pieceState, W, H, now, reduced, CONFIG.pieces.amberDrift);
+      ringsCtx.clearRect(0, 0, W, H);
+      PIECES.drawRings(ringsCtx, pieceState, W, H, now, reduced, CONFIG.pieces.rings);
+      PIECES.drawMidFx(midFxCtx, pieceState, W, H, now, reduced, CONFIG.pieces);
+      meteorCtx.clearRect(0, 0, W, H);
+      PIECES.drawMeteor(meteorCtx, pieceState, CONFIG.pieces.meteor);
+    }
+
+    function updateLabel() {
+      label.textContent =
+        'Composição · anéis · enxame ouro · colmeia · lente · mimo estrelas · meteoro';
+    }
+
+    function update(dt, now) {
+      const m = reduced ? 0 : 1;
+      const ease = 1 - Math.pow(0.003, dt);
+      ptr.x = lerp(ptr.x, ptr.tx, ease);
+      ptr.y = lerp(ptr.y, ptr.ty, ease);
+      for (const l of starLayers) {
+        l.offX = wrap(l.offX + l.spd * dt * m, W);
+        l.offY = wrap(l.offY + l.vy * dt * m, H);
+      }
+      PIECES.updateMeteor(pieceState, now, reduced, W, H, CONFIG.pieces.meteor);
+      PIECES.updatePulsar(pieceState, now, reduced, W, H, CONFIG.pieces.pulsar);
+    }
+
+    function frame(now) {
+      if (paused) return;
+      const dt = clamp((now - lastT) / 1000, 0, 0.05);
+      lastT = now;
+      elapsed += dt;
+      update(dt, now);
+      renderFx(now);
+      renderStars();
+      if (!reduced) raf = requestAnimationFrame(frame);
+    }
+
+    function start() {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      lastT = performance.now();
+      const now = performance.now();
+      if (reduced) {
+        update(0, now);
+        renderFx(now);
+        renderStars();
+      } else {
+        raf = requestAnimationFrame(frame);
+      }
+    }
+
+    function resize() {
+      W = Math.max(1, Math.floor(window.innerWidth));
+      H = Math.max(1, Math.floor(window.innerHeight));
+      dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+      fitCanvas(baseCanvas, baseCtx);
+      fitCanvas(nebulaCanvas, nebulaCtx);
+      fitCanvas(ringsCanvas, ringsCtx);
+      fitCanvas(midFxCanvas, midFxCtx);
+      fitCanvas(canvas, ctx);
+      fitCanvas(meteorCanvas, meteorCtx);
+      ctx.imageSmoothingEnabled = true;
+      buildBackground();
+      PIECES.initAll(pieceState, W, H, CONFIG.pieces);
+      initStars();
+      initClusters();
+      updateLabel();
+      if (reduced) {
+        const now = performance.now();
+        renderFx(now);
+        renderStars();
+      }
+    }
+
+    function debouncedResize() {
+      clearTimeout(resTimer);
+      resTimer = setTimeout(() => {
+        resize();
+        lastT = performance.now();
+        if (!reduced && !paused && !raf) start();
+      }, 200);
+    }
+
+    window.addEventListener('pointermove', (e) => {
+      if (reduced || W <= 0 || H <= 0) return;
+      ptr.tx = clamp((e.clientX / W) * 2 - 1, -1, 1);
+      ptr.ty = clamp((e.clientY / H) * 2 - 1, -1, 1);
+    }, { passive: true });
+    window.addEventListener('pointerleave', () => { ptr.tx = 0; ptr.ty = 0; }, { passive: true });
+    window.addEventListener('blur', () => { ptr.tx = 0; ptr.ty = 0; });
+    window.addEventListener('resize', debouncedResize, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        paused = true;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      } else {
+        paused = false;
+        lastT = performance.now();
+        start();
+      }
+    });
+
+    function onMotion(e) {
+      reduced = e.matches;
+      ptr.x = ptr.y = ptr.tx = ptr.ty = 0;
+      start();
+    }
+    if (typeof motionQ.addEventListener === 'function') motionQ.addEventListener('change', onMotion);
+    else if (typeof motionQ.addListener === 'function') motionQ.addListener(onMotion);
+
+    resize();
+    start();
+    window.__COMPOSITION__ = { config: CONFIG, pieceState };
+  })();
+  </script>
+</body>
+</html>

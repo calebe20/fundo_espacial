@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Space Cosmos Background</title>
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    html,body{width:100%;height:100%;overflow:hidden;background:#020208}
+    #space-bg{
+      position:fixed;
+      inset:0;
+      z-index:0;
+      pointer-events:none;
+      overflow:hidden;
+      background:
+        radial-gradient(ellipse 85% 70% at 18% 22%, rgba(139,92,246,0.18) 0%, transparent 60%),
+        radial-gradient(ellipse 75% 60% at 78% 68%, rgba(59,130,246,0.14) 0%, transparent 60%),
+        radial-gradient(ellipse 90% 80% at 50% 85%, rgba(236,72,153,0.10) 0%, transparent 65%),
+        radial-gradient(ellipse 120% 90% at 50% 50%, #14142a 0%, #0e0e1e 28%, #080815 55%, #020208 100%);
+    }
+    #space-bg > canvas{
+      position:absolute;
+      inset:0;
+      width:100%;
+      height:100%;
+      display:block;
+    }
+    #vignette{
+      position:absolute;
+      inset:0;
+      pointer-events:none;
+      background:
+        radial-gradient(ellipse at center, transparent 58%, rgba(0,0,0,0.35) 85%, rgba(0,0,0,0.85) 100%),
+        radial-gradient(ellipse at 50% -20%, rgba(168,140,255,0.08), transparent 60%);
+    }
+    @media (prefers-reduced-motion: reduce){
+      #space-bg{transition:none}
+    }
+  </style>
+</head>
+<body>
+  <div id="space-bg">
+    <canvas id="cosmos"></canvas>
+    <div id="vignette"></div>
+  </div>
+  <script>
+  ;(() => {
+    const canvas = document.getElementById('cosmos');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    let W = window.innerWidth;
+    let H = window.innerHeight;
+    let DPR = Math.min(window.devicePixelRatio || 1, 2);
+    let stars = [];
+    let nebulae = [];
+    let shootingStars = [];
+    let raf = null;
+    let lastTime = performance.now();
+    let elapsed = 0;
+    let nextShootingAt = performance.now() + 8000 + Math.random()*10000;
+    let resizeTimer = null;
+
+    let mTX = 0, mTY = 0, mX = 0, mY = 0;
+
+    function setSize(){
+      W = window.innerWidth;
+      H = window.innerHeight;
+      DPR = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(W * DPR);
+      canvas.height = Math.floor(H * DPR);
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+    }
+
+    function initStars(){
+      stars = [];
+      const layers = [
+        { count: 3200, size: 0.45, speed: 0.04, baseOpacity: 0.28, parallax: 8, color: '#d9deff', glow: 0 },
+        { count: 1700, size: 0.9, speed: 0.09, baseOpacity: 0.58, parallax: 18, color: '#ffffff', glow: 0 },
+        { count: 650, size: 1.35, speed: 0.18, baseOpacity: 0.85, parallax: 34, color: '#ffe9a8', glow: 1 },
+        { count: 220, size: 1.95, speed: 0.32, baseOpacity: 1.0, parallax: 56, color: '#8ec8ff', glow: 1 }
+      ];
+      for(let li=0; li<layers.length; li++){
+        const L = layers[li];
+        for(let i=0;i<L.count;i++){
+          const ang = Math.random()*Math.PI*2;
+          stars.push({
+            x: Math.random()*W,
+            y: Math.random()*H,
+            ox: 0, oy: 0,
+            size: L.size * (0.6 + Math.random()*0.9),
+            speed: L.speed * (0.5 + Math.random()),
+            baseOpacity: L.baseOpacity * (0.55 + Math.random()*0.45),
+            twinkleSpeed: 0.0006 + Math.random()*0.0022,
+            twinklePhase: Math.random()*Math.PI*2,
+            color: L.color,
+            parallax: L.parallax * (0.7 + Math.random()*0.6),
+            glow: L.glow,
+            layer: li,
+            driftX: Math.cos(ang)*0.03,
+            driftY: Math.sin(ang)*0.03
+          });
+        }
+      }
+    }
+
+    function initNebulae(){
+      nebulae = [
+        { x: W*0.18, y: H*0.28, radius: Math.min(W,H)*0.42, baseOpacity: 0.09, speed: 0.018, drift: -0.12, rotation: -0.2, rotationSpeed: 0.00004, phase: 0.1, color: {r:139,g:92,b:246} },
+        { x: W*0.74, y: H*0.62, radius: Math.min(W,H)*0.36, baseOpacity: 0.07, speed: 0.012, drift: 2.6, rotation: 0.3, rotationSpeed: -0.000028, phase: 2.4, color: {r:59,g:130,b:246} },
+        { x: W*0.52, y: H*0.82, radius: Math.min(W,H)*0.31, baseOpacity: 0.065, speed: 0.02, drift: 1.1, rotation: 0.6, rotationSpeed: 0.00005, phase: 4.1, color: {r:236,g:72,b:153} },
+        { x: W*0.88, y: H*0.18, radius: Math.min(W,H)*0.26, baseOpacity: 0.05, speed: 0.015, drift: -2.0, rotation: -0.4, rotationSpeed: -0.000035, phase: 1.7, color: {r:34,g:211,b:238} }
+      ];
+    }
+
+    function drawMilkyWay(){
+      ctx.save();
+      ctx.translate(W*0.56 + mX*12, H*0.58 + mY*8);
+      ctx.rotate(-0.38 + mX*0.03);
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = 0.16;
+      const r = Math.max(W,H)*0.75;
+      const g = ctx.createRadialGradient(0,0,0,0,0,r);
+      g.addColorStop(0, 'rgba(210,210,255,0.22)');
+      g.addColorStop(0.18, 'rgba(160,160,220,0.12)');
+      g.addColorStop(0.4, 'rgba(100,90,170,0.05)');
+      g.addColorStop(1, 'transparent');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0,0, W*0.72, H*0.165, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.globalAlpha = 0.09;
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0,0, W*0.55, H*0.09, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawNebula(n){
+      const pulse = 0.82 + 0.18 * Math.sin(elapsed*0.0003 + n.phase);
+      const opacity = n.baseOpacity * pulse;
+      ctx.save();
+      ctx.translate(n.x, n.y);
+      ctx.rotate(n.rotation);
+      ctx.globalCompositeOperation = 'screen';
+      const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, n.radius);
+      grad.addColorStop(0, `rgba(${n.color.r},${n.color.g},${n.color.b},${opacity})`);
+      grad.addColorStop(0.25, `rgba(${n.color.r},${n.color.g},${n.color.b},${opacity*0.55})`);
+      grad.addColorStop(0.52, `rgba(${n.color.r},${n.color.g},${n.color.b},${opacity*0.18})`);
+      grad.addColorStop(0.78, `rgba(${n.color.r},${n.color.g},${n.color.b},${opacity*0.05})`);
+      grad.addColorStop(1, 'transparent');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      const sx = 1.0 + Math.sin(elapsed*0.00015 + n.phase)*0.06;
+      const sy = 1.0 + Math.cos(elapsed*0.00013 + n.phase)*0.09;
+      ctx.ellipse(0,0, n.radius*sx, n.radius*sy, 0, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function render(dt){
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+      ctx.fillStyle = '#02020a';
+      ctx.fillRect(0,0,W,H);
+
+      drawMilkyWay();
+
+      for(let i=0;i<nebulae.length;i++){
+        const n = nebulae[i];
+        if(!prefersReduced.matches){
+          n.x += Math.cos(n.drift)*n.speed*dt;
+          n.y += Math.sin(n.drift)*n.speed*dt*0.35 + Math.sin(elapsed*0.0002+n.phase)*0.02*dt;
+          n.rotation += n.rotationSpeed*dt;
+          n.x += mX * (n.baseOpacity*90) * 0.016;
+          n.y += mY * (n.baseOpacity*60) * 0.016;
+          if(n.x < -n.radius) n.x = W + n.radius;
+          if(n.x > W + n.radius) n.x = -n.radius;
+          if(n.y < -n.radius) n.y = H + n.radius;
+          if(n.y > H + n.radius) n.y = -n.radius;
+        }
+        drawNebula(n);
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+      for(let i=0;i<stars.length;i++){
+        const s = stars[i];
+        if(!prefersReduced.matches){
+          s.x -= s.speed * dt * 0.06;
+          s.y += s.driftY * dt * 0.05;
+          if(s.x < -10) s.x = W + 10;
+          if(s.y < -10) s.y = H + 10;
+          if(s.y > H + 10) s.y = -10;
+        }
+        const tw = 0.55 + 0.45 * Math.sin(elapsed * s.twinkleSpeed + s.twinklePhase);
+        const a = s.baseOpacity * tw;
+        const px = s.x + mX * s.parallax + s.ox;
+        const py = s.y + mY * s.parallax*0.6 + s.oy;
+
+        if(px < -20 || px > W+20 || py < -20 || py > H+20) continue;
+
+        ctx.globalAlpha = a;
+        ctx.fillStyle = s.color;
+        if(s.size < 1.1){
+          ctx.fillRect(px, py, s.size, s.size);
+        }else{
+          ctx.beginPath();
+          ctx.arc(px, py, s.size, 0, Math.PI*2);
+          ctx.fill();
+          if(s.glow){
+            ctx.globalAlpha = a*0.22;
+            ctx.beginPath();
+            ctx.arc(px, py, s.size*2.2, 0, Math.PI*2);
+            ctx.fill();
+            ctx.globalAlpha = a*0.09;
+            ctx.beginPath();
+            ctx.arc(px, py, s.size*3.8, 0, Math.PI*2);
+            ctx.fill();
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+
+      const now = performance.now();
+      if(!prefersReduced.matches && now > nextShootingAt){
+        shootingStars.push({
+          x: W + 60,
+          y: Math.random()*H*0.55,
+          len: 90 + Math.random()*130,
+          speed: 6 + Math.random()*7,
+          opacity: 1,
+          angle: Math.PI/3.2 + Math.random()*0.28,
+          life: 1
+        });
+        nextShootingAt = now + 15000 + Math.random()*45000;
+      }
+
+      for(let i=shootingStars.length-1;i>=0;i--){
+        const sh = shootingStars[i];
+        if(prefersReduced.matches){ shootingStars.splice(i,1); continue; }
+        sh.x -= Math.cos(sh.angle)*sh.speed*dt*0.06;
+        sh.y += Math.sin(sh.angle)*sh.speed*dt*0.06;
+        sh.life -= 0.008*dt*0.06;
+        sh.opacity = sh.life;
+        if(sh.life <= 0 || sh.x < -200 || sh.y > H+200){
+          shootingStars.splice(i,1);
+          continue;
+        }
+        const x2 = sh.x + Math.cos(sh.angle)*sh.len;
+        const y2 = sh.y - Math.sin(sh.angle)*sh.len;
+        const grad = ctx.createLinearGradient(sh.x, sh.y, x2, y2);
+        grad.addColorStop(0, `rgba(255,255,255,${sh.opacity})`);
+        grad.addColorStop(0.15, `rgba(180,200,255,${sh.opacity*0.7})`);
+        grad.addColorStop(1, 'transparent');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = sh.opacity;
+        ctx.beginPath();
+        ctx.moveTo(sh.x, sh.y);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = sh.opacity;
+        ctx.beginPath();
+        ctx.arc(sh.x, sh.y, 1.8, 0, Math.PI*2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    function frame(now){
+      const dt = Math.min(32, now - lastTime);
+      lastTime = now;
+      elapsed += dt;
+      mX += (mTX - mX)*0.03;
+      mY += (mTY - mY)*0.03;
+      render(dt);
+      raf = requestAnimationFrame(frame);
+    }
+
+    function renderOnce(){
+      setSize();
+      mX = 0; mY = 0;
+      render(0);
+    }
+
+    function onResize(){
+      clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        setSize();
+        initStars();
+        initNebulae();
+        if(prefersReduced.matches) renderOnce();
+      }, 180);
+    }
+
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('pointermove', (e) => {
+      if(prefersReduced.matches) return;
+      mTX = (e.clientX / window.innerWidth - 0.5) * 2;
+      mTY = (e.clientY / window.innerHeight - 0.5) * 2;
+    }, { passive: true });
+
+    prefersReduced.addEventListener? prefersReduced.addEventListener('change', (ev) => {
+      if(ev.matches){
+        if(raf) cancelAnimationFrame(raf);
+        renderOnce();
+      }else{
+        lastTime = performance.now();
+        raf = requestAnimationFrame(frame);
+      }
+    }) : null;
+
+    setSize();
+    initStars();
+    initNebulae();
+
+    if(prefersReduced.matches){
+      renderOnce();
+    }else{
+      render(0);
+      lastTime = performance.now();
+      raf = requestAnimationFrame(frame);
+    }
+  })();
+  </script>
+</body>
+</html>

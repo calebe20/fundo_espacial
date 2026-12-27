@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10121a">
+  <title>Laboratório de Fundos</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">✦</span>
+      <h1>Laboratório <span>de Fundos</span></h1>
+    </div>
+    <span class="local"><span aria-hidden="true"></span> Projeto local</span>
+  </header>
+
+  <div class="layout">
+    <aside class="library" aria-labelledby="library-title">
+      <div class="library-head">
+        <div class="section-title">
+          <h2 id="library-title">Galeria</h2>
+          <span class="count" id="count"></span>
+        </div>
+        <label class="search">
+          <span aria-hidden="true">⌕</span>
+          <input type="search" id="search" placeholder="Buscar fundo…" aria-label="Buscar fundo">
+        </label>
+      </div>
+      <ul id="gallery" class="gallery"></ul>
+      <p class="gallery-status" id="agent-status" role="status" hidden></p>
+      <div class="library-foot"><button id="new-draft" class="button quiet" type="button">＋ Testar outro HTML</button></div>
+    </aside>
+
+    <main>
+      <div class="work-head">
+        <div>
+          <p class="context" id="context">FUNDO DA GALERIA</p>
+          <h2 id="background-name">Space 2 (HTML)</h2>
+        </div>
+        <button class="button prompt-button" id="open-prompt" type="button">✧ Escrever prompt</button>
+      </div>
+
+      <div class="workbench">
+        <section class="panel viewer" id="viewer" aria-labelledby="preview-title">
+          <header class="panel-head viewer-head">
+            <h3 id="preview-title">Visualização</h3>
+            <div class="viewer-actions">
+              <button class="button quiet compact" id="phone" type="button" aria-pressed="false">Celular</button>
+              <button class="button quiet compact" id="fullscreen" type="button">⛶ <span>Tela cheia</span></button>
+            </div>
+          </header>
+          <div class="modes" role="group" aria-label="Modo de visualização">
+            <button data-mode="original" aria-pressed="true" type="button">Original</button>
+            <button data-mode="version" aria-pressed="false" type="button">Nova versão</button>
+            <button data-mode="compare" aria-pressed="false" type="button">Comparar</button>
+          </div>
+          <div class="stage" id="stage" data-mode="original">
+            <div class="stage-slot" id="original-slot" data-label="Original"></div>
+            <div class="stage-slot" id="version-slot" data-label="Nova versão" hidden></div>
+          </div>
+        </section>
+
+        <section class="panel editor" aria-labelledby="editor-title">
+          <header class="panel-head editor-head">
+            <h3 id="editor-title">Editor HTML</h3>
+            <button class="button quiet compact" type="button" id="import">Importar arquivo</button>
+            <input type="file" accept=".html,.htm,text/html" id="import-file" hidden>
+          </header>
+          <label class="field-label" for="code">HTML da nova versão</label>
+          <textarea id="code" placeholder="Cole aqui o HTML que a IA devolveu…" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+          <div class="editor-meta">
+            <span id="draft-status" role="status">Nenhum rascunho</span>
+            <span id="line-count">0 linhas</span>
+          </div>
+          <div class="editor-actions">
+            <button type="button" class="button primary" id="preview-draft" disabled>▶ Ver nova versão</button>
+            <div class="editor-secondary">
+              <button type="button" class="button quiet" id="load-original">Carregar original</button>
+              <button type="button" class="button quiet" id="download" disabled>↓ Baixar HTML</button>
+            </div>
+          </div>
+        </section>
+      </div>
+      <p class="status" id="status" role="status"></p>
+    </main>
+  </div>
+
+  <dialog id="prompt-dialog" aria-labelledby="prompt-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="prompt-title">Escrever prompt</h2>
+      <button class="button quiet" value="close" aria-label="Fechar" type="submit">✕</button>
+    </form>
+    <p>Descreva a mudança e copie o pedido com o código para a IA que você usa.</p>
+    <div class="prompt-choices">
+      <label for="prompt-source">HTML para enviar
+        <select id="prompt-source">
+          <option value="original">Original da galeria</option>
+          <option value="version">HTML do editor</option>
+        </select>
+      </label>
+      <label for="prompt-template">Ponto de partida
+        <select id="prompt-template">
+          <option value="">Escolher um exemplo</option>
+          <option value="visual">Melhorar o visual</option>
+          <option value="performance">Otimizar desempenho</option>
+          <option value="remake">Refazer o fundo</option>
+        </select>
+      </label>
+    </div>
+    <label class="field-label" for="prompt-request">O que você quer mudar?</label>
+    <textarea id="prompt-request" rows="5" placeholder="Ex.: deixe as nebulosas mais suaves e melhore a fluidez no celular."></textarea>
+    <div id="clipboard-fallback" hidden>
+      <label class="field-label" for="manual-copy">Prompt pronto para copiar</label>
+      <textarea id="manual-copy" rows="4" readonly></textarea>
+    </div>
+    <div class="dialog-foot">
+      <span id="prompt-status" role="status"></span>
+      <button type="button" class="button primary" id="copy-prompt">Copiar prompt + HTML</button>
+    </div>
+  </dialog>
+</body>
+</html>

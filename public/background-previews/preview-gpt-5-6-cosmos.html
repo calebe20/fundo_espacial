@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Cosmos Animado</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      background: #02030a;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      min-height: 100%;
+      overflow: hidden;
+      background: #02030a;
+    }
+
+    body {
+      position: relative;
+    }
+
+    #space-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+      isolation: isolate;
+      background:
+        radial-gradient(circle at 18% 24%, rgba(37, 30, 92, 0.34) 0%, transparent 38%),
+        radial-gradient(circle at 82% 70%, rgba(8, 42, 88, 0.31) 0%, transparent 42%),
+        radial-gradient(circle at 52% 105%, rgba(79, 18, 76, 0.23) 0%, transparent 43%),
+        linear-gradient(145deg, #080b1c 0%, #030713 42%, #05030f 72%, #010207 100%);
+    }
+
+    #space-bg > canvas {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    #vignette {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse at center, transparent 35%, rgba(0, 0, 8, 0.18) 66%, rgba(0, 0, 5, 0.74) 115%),
+        linear-gradient(to bottom, rgba(0, 0, 8, 0.08), transparent 22%, transparent 72%, rgba(0, 0, 8, 0.24));
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #space-bg {
+        background:
+          radial-gradient(circle at 18% 24%, rgba(37, 30, 92, 0.29) 0%, transparent 38%),
+          radial-gradient(circle at 82% 70%, rgba(8, 42, 88, 0.27) 0%, transparent 42%),
+          radial-gradient(circle at 52% 105%, rgba(79, 18, 76, 0.2) 0%, transparent 43%),
+          linear-gradient(145deg, #080b1c 0%, #030713 42%, #05030f 72%, #010207 100%);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="space-bg" aria-hidden="true">
+    <canvas id="space-canvas"></canvas>
+    <div id="vignette"></div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.getElementById("space-canvas");
+      const ctx = canvas.getContext("2d", {
+        alpha: true,
+        desynchronized: true
+      });
+
+      if (!ctx) return;
+
+      const TAU = Math.PI * 2;
+      const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+      let width = 1;
+      let height = 1;
+      let dpr = 1;
+      let reducedMotion = motionQuery.matches;
+      let animationId = 0;
+      let resizeTimer = 0;
+      let lastTime = performance.now();
+      let elapsed = 0;
+      let nextShootingStar = Infinity;
+
+      let starLayers = [];
+      let nebulae = [];
+      let shootingStars = [];
+      let milkyWaySprite = null;
+
+      const pointer = {
+        x: 0,
+        y: 0,
+        targetX: 0,
+        targetY: 0
+      };
+
+      const random = (min, max) => min + Math.random() * (max - min);
+
+      const wrap = (value, max) => {
+        if (max <= 0) return 0;
+        value %= max;
+        return value < 0 ? value + max : value;
+      };
+
+      function createNebulaSprite(red, green, blue, seedShift) {
+        const size = 640;
+        const sprite = document.createElement("canvas");
+        sprite.width = size;
+        sprite.height = size;
+
+        const spriteCtx = sprite.getContext("2d");
+        const center = size / 2;
+
+        spriteCtx.clearRect(0, 0, size, size);
+        spriteCtx.globalCompositeOperation = "screen";
+
+        const lobes = [
+          { x: 0, y: 0, radius: 0.46, alpha: 0.9 },
+          { x: -0.17, y: 0.04, radius: 0.34, alpha: 0.55 },
+          { x: 0.19, y: -0.08, radius: 0.31, alpha: 0.5 },
+          { x: 0.07, y: 0.17, radius: 0.27, alpha: 0.38 },
+          { x: -0.08, y: -0.19, radius: 0.24, alpha: 0.32 }
+        ];
+
+        for (const lobe of lobes) {
+          const x = center + lobe.x * size;
+          const y = center + lobe.y * size;
+          const radius = lobe.radius * size;
+
+          const gradient = spriteCtx.createRadialGradient(
+            x,
+            y,
+            radius * 0.02,
+            x,
+            y,
+            radius
+          );
+
+          gradient.addColorStop(0, `rgba(${red},${green},${blue},${0.82 * lobe.alpha})`);
+          gradient.addColorStop(0.2, `rgba(${red},${green},${blue},${0.55 * lobe.alpha})`);
+          gradient.addColorStop(0.52, `rgba(${red},${green},${blue},${0.19 * lobe.alpha})`);
+          gradient.addColorStop(0.78, `rgba(${red},${green},${blue},${0.045 * lobe.alpha})`);
+          gradient.addColorStop(1, `rgba(${red},${green},${blue},0)`);
+
+          spriteCtx.fillStyle = gradient;
+          spriteCtx.fillRect(0, 0, size, size);
+        }
+
+        for (let i = 0; i < 90; i++) {
+          const angle = Math.random() * TAU + seedShift;
+          const distance = Math.pow(Math.random(), 0.65) * size * 0.35;
+          const x = center + Math.cos(angle) * distance;
+          const y = center + Math.sin(angle) * distance * 0.58;
+          const radius = random(5, 28);
+
+          const cloud = spriteCtx.createRadialGradient(x, y, 0, x, y, radius);
+          cloud.addColorStop(0, `rgba(255,255,255,${random(0.015, 0.07)})`);
+          cloud.addColorStop(1, "rgba(255,255,255,0)");
+
+          spriteCtx.fillStyle = cloud;
+          spriteCtx.beginPath();
+          spriteCtx.arc(x, y, radius, 0, TAU);
+          spriteCtx.fill();
+        }
+
+        return sprite;
+      }
+
+      function createMilkyWaySprite() {
+        const sprite = document.createElement("canvas");
+        sprite.width = 1400;
+        sprite.height = 480;
+
+        const spriteCtx = sprite.getContext("2d");
+        const w = sprite.width;
+        const h = sprite.height;
+
+        spriteCtx.clearRect(0, 0, w, h);
+        spriteCtx.globalCompositeOperation = "screen";
+
+        const band = spriteCtx.createLinearGradient(0, 0, 0, h);
+        band.addColorStop(0, "rgba(75,105,190,0)");
+        band.addColorStop(0.22, "rgba(88,112,190,0.035)");
+        band.addColorStop(0.43, "rgba(170,150,218,0.11)");
+        band.addColorStop(0.5, "rgba(225,210,239,0.15)");
+        band.addColorStop(0.57, "rgba(158,137,210,0.09)");
+        band.addColorStop(0.8, "rgba(71,91,165,0.025)");
+        band.addColorStop(1, "rgba(45,65,145,0)");
+
+        spriteCtx.fillStyle = band;
+        spriteCtx.fillRect(0, 0, w, h);
+
+        for (let i = 0; i < 520; i++) {
+          const x = Math.random() * w;
+          const normalized = Math.random() + Math.random() + Math.random() - 1.5;
+          const y = h * 0.5 + normalized * h * 0.17;
+          const radius = random(7, 48);
+          const warm = Math.random() < 0.25;
+          const color = warm ? "224,178,225" : "135,174,235";
+          const alpha = random(0.008, 0.045);
+
+          const cloud = spriteCtx.createRadialGradient(x, y, 0, x, y, radius);
+          cloud.addColorStop(0, `rgba(${color},${alpha})`);
+          cloud.addColorStop(1, `rgba(${color},0)`);
+
+          spriteCtx.fillStyle = cloud;
+          spriteCtx.beginPath();
+          spriteCtx.arc(x, y, radius, 0, TAU);
+          spriteCtx.fill();
+        }
+
+        for (let i = 0; i < 950; i++) {
+          const x = Math.random() * w;
+          const spread = (Math.random() + Math.random() + Math.random() - 1.5) * h * 0.19;
+          const y = h * 0.5 + spread;
+          const size = random(0.25, 1.25);
+          const alpha = random(0.08, 0.48);
+
+          spriteCtx.globalAlpha = alpha;
+          spriteCtx.fillStyle = Math.random() < 0.2 ? "#d8e8ff" : "#ffffff";
+          spriteCtx.fillRect(x, y, size, size);
+        }
+
+        spriteCtx.globalAlpha = 1;
+        return sprite;
+      }
+
+      function initializeStars() {
+        const areaScale = Math.min(1.35, Math.max(0.72, (width * height) / (1920 * 1080)));
+
+        const definitions = [
+          {
+            count: Math.round(2600 * areaScale),
+            size: [0.34, 0.78],
+            speed: 1.5,
+            opacity: 0.28,
+            color: "#a9bde8",
+            parallax: 2,
+            twinkle: [0.45, 0.9]
+          },
+          {
+            count: Math.round(1800 * areaScale),
+            size: [0.45, 1.05],
+            speed: 3.1,
+            opacity: 0.42,
+            color: "#d6e3ff",
+            parallax: 4.5,
+            twinkle: [0.65, 1.2]
+          },
+          {
+            count: Math.round(1100 * areaScale),
+            size: [0.62, 1.35],
+            speed: 5.4,
+            opacity: 0.58,
+            color: "#ffffff",
+            parallax: 7.5,
+            twinkle: [0.8, 1.55]
+          },
+          {
+            count: Math.round(550 * areaScale),
+            size: [0.85, 1.85],
+            speed: 8.3,
+            opacity: 0.76,
+            color: "#ffe8bd",
+            parallax: 11.5,
+            twinkle: [1.0, 1.9]
+          },
+          {
+            count: Math.round(180 * areaScale),
+            size: [1.25, 2.45],
+            speed: 12.5,
+            opacity: 0.92,
+            color: "#b9dcff",
+            parallax: 17,
+            twinkle: [1.15, 2.35]
+          }
+        ];
+
+        starLayers = definitions.map((definition, layerIndex) => {
+          const stars = new Array(definition.count);
+
+          for (let i = 0; i < definition.count; i++) {
+            stars[i] = {
+              x: Math.random() * width,
+              y: Math.random() * height,
+              size: random(definition.size[0], definition.size[1]),
+              phase: Math.random() * TAU,
+              twinkleSpeed: random(definition.twinkle[0], definition.twinkle[1]),
+              intensity: random(0.72, 1.08),
+              flare: layerIndex >= 3 && Math.random() < (layerIndex === 4 ? 0.28 : 0.08)
+            };
+          }
+
+          return {
+            ...definition,
+            stars,
+            offsetX: 0,
+            offsetY: 0,
+            verticalSpeed: random(-0.36, 0.36)
+          };
+        });
+      }
+
+      function initializeNebulae() {
+        const reference = Math.max(520, Math.min(1100, Math.hypot(width, height) * 0.58));
+
+        nebulae = [
+          {
+            x: width * 0.18,
+            y: height * 0.27,
+            radius: reference * 0.54,
+            sprite: createNebulaSprite(151, 88, 255, 0.3),
+            baseOpacity: 0.19,
+            phase: 0.4,
+            rotation: -0.38,
+            rotationSpeed: 0.006,
+            driftX: 2.7,
+            driftY: 1.15
+          },
+          {
+            x: width * 0.76,
+            y: height * 0.57,
+            radius: reference * 0.5,
+            sprite: createNebulaSprite(45, 137, 255, 1.7),
+            baseOpacity: 0.17,
+            phase: 2.1,
+            rotation: 0.63,
+            rotationSpeed: -0.0047,
+            driftX: -2.05,
+            driftY: 0.7
+          },
+          {
+            x: width * 0.53,
+            y: height * 0.86,
+            radius: reference * 0.44,
+            sprite: createNebulaSprite(255, 67, 166, 3.2),
+            baseOpacity: 0.145,
+            phase: 4.5,
+            rotation: -0.88,
+            rotationSpeed: 0.0075,
+            driftX: 1.4,
+            driftY: -1.55
+          },
+          {
+            x: width * 0.9,
+            y: height * 0.13,
+            radius: reference * 0.35,
+            sprite: createNebulaSprite(44, 218, 224, 4.8),
+            baseOpacity: 0.105,
+            phase: 5.7,
+            rotation: 0.2,
+            rotationSpeed: -0.0055,
+            driftX: -1.1,
+            driftY: 1.25
+          }
+        ];
+      }
+
+      function scheduleNextShootingStar(firstRun = false) {
+        const minimum = 15000;
+        const maximum = firstRun ? 24000 : 60000;
+        nextShootingStar = performance.now() + random(minimum, maximum);
+      }
+
+      function spawnShootingStar() {
+        const fromTop = Math.random() < 0.36;
+        const speed = random(560, 880);
+        const angle = random(0.45, 0.72);
+
+        const x = fromTop ? random(width * 0.45, width * 1.08) : width + random(30, 160);
+        const y = fromTop ? random(-40, height * 0.14) : random(20, height * 0.42);
+
+        shootingStars.push({
+          x,
+          y,
+          velocityX: -Math.cos(angle) * speed,
+          velocityY: Math.sin(angle) * speed,
+          length: random(110, 235),
+          width: random(1.2, 2.3),
+          age: 0,
+          duration: random(0.78, 1.3),
+          hue: Math.random() < 0.28 ? "190,220,255" : "255,255,255"
+        });
+      }
+
+      function updateScene(delta, now) {
+        const motionScale = reducedMotion ? 0 : 1;
+
+        pointer.x += (pointer.targetX - pointer.x) * Math.min(1, delta * 3.7);
+        pointer.y += (pointer.targetY - pointer.y) * Math.min(1, delta * 3.7);
+
+        for (const layer of starLayers) {
+          layer.offsetX = wrap(layer.offsetX + layer.speed * delta * motionScale, width);
+          layer.offsetY = wrap(layer.offsetY + layer.verticalSpeed * delta * motionScale, height);
+        }
+
+        for (const nebula of nebulae) {
+          nebula.x += nebula.driftX * delta * motionScale;
+          nebula.y += nebula.driftY * delta * motionScale;
+          nebula.rotation += nebula.rotationSpeed * delta * motionScale;
+
+          const margin = nebula.radius * 1.6;
+
+          if (nebula.x < -margin) nebula.x = width + margin;
+          if (nebula.x > width + margin) nebula.x = -margin;
+          if (nebula.y < -margin) nebula.y = height + margin;
+          if (nebula.y > height + margin) nebula.y = -margin;
+        }
+
+        if (!reducedMotion && now >= nextShootingStar) {
+          spawnShootingStar();
+          scheduleNextShootingStar(false);
+        }
+
+        for (let i = shootingStars.length - 1; i >= 0; i--) {
+          const star = shootingStars[i];
+          star.age += delta;
+          star.x += star.velocityX * delta;
+          star.y += star.velocityY * delta;
+
+          if (
+            star.age >= star.duration ||
+            star.x < -star.length - 50 ||
+            star.y > height + star.length + 50
+          ) {
+            shootingStars.splice(i, 1);
+          }
+        }
+      }
+
+      function drawMilkyWay() {
+        if (!milkyWaySprite) return;
+
+        const diagonal = Math.hypot(width, height);
+        const drawWidth = diagonal * 1.5;
+        const drawHeight = drawWidth * (milkyWaySprite.height / milkyWaySprite.width);
+        const drift = reducedMotion ? 0 : Math.sin(elapsed * 0.035) * 8;
+
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+        ctx.globalAlpha = 0.72;
+        ctx.translate(
+          width * 0.48 + pointer.x * 5 + drift,
+          height * 0.52 + pointer.y * 3
+        );
+        ctx.rotate(-0.31 + (reducedMotion ? 0 : Math.sin(elapsed * 0.012) * 0.006));
+        ctx.drawImage(
+          milkyWaySprite,
+          -drawWidth / 2,
+          -drawHeight / 2,
+          drawWidth,
+          drawHeight
+        );
+        ctx.restore();
+      }
+
+      function drawNebulae() {
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+
+        for (let index = 0; index < nebulae.length; index++) {
+          const nebula = nebulae[index];
+          const pulse = reducedMotion
+            ? 1
+            : 0.91 + 0.09 * Math.sin(elapsed * 0.22 + nebula.phase);
+
+          const opacity = nebula.baseOpacity * pulse;
+          const drawWidth = nebula.radius * 3.05;
+          const drawHeight = nebula.radius * 1.88;
+          const parallax = 7 + index * 3;
+
+          ctx.save();
+          ctx.translate(
+            nebula.x + pointer.x * parallax,
+            nebula.y + pointer.y * parallax * 0.72
+          );
+          ctx.rotate(nebula.rotation);
+          ctx.globalAlpha = opacity;
+          ctx.drawImage(
+            nebula.sprite,
+            -drawWidth / 2,
+            -drawHeight / 2,
+            drawWidth,
+            drawHeight
+          );
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+
+      function drawStars() {
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+
+        for (let layerIndex = 0; layerIndex < starLayers.length; layerIndex++) {
+          const layer = starLayers[layerIndex];
+          const mouseX = pointer.x * layer.parallax;
+          const mouseY = pointer.y * layer.parallax;
+          const layerPulse = reducedMotion
+            ? 1
+            : 0.96 + 0.04 * Math.sin(elapsed * (0.32 + layerIndex * 0.08));
+
+          ctx.fillStyle = layer.color;
+
+          for (let i = 0; i < layer.stars.length; i++) {
+            const star = layer.stars[i];
+            const x = wrap(star.x - layer.offsetX + mouseX, width);
+            const y = wrap(star.y + layer.offsetY + mouseY, height);
+
+            const twinkle = reducedMotion
+              ? 0.86
+              : 0.62 + 0.38 * Math.sin(elapsed * star.twinkleSpeed + star.phase);
+
+            const alpha = Math.min(
+              1,
+              layer.opacity * star.intensity * layerPulse * Math.max(0.18, twinkle)
+            );
+
+            ctx.globalAlpha = alpha;
+
+            if (star.size < 1.15) {
+              ctx.fillRect(x, y, star.size, star.size);
+            } else {
+              const radius = star.size * 0.5;
+              ctx.beginPath();
+              ctx.arc(x, y, radius, 0, TAU);
+              ctx.fill();
+
+              if (star.flare) {
+                ctx.globalAlpha = alpha * 0.24;
+                ctx.fillRect(x - star.size * 2.4, y - 0.35, star.size * 4.8, 0.7);
+                ctx.fillRect(x - 0.35, y - star.size * 2.4, 0.7, star.size * 4.8);
+
+                ctx.globalAlpha = alpha * 0.1;
+                ctx.beginPath();
+                ctx.arc(x, y, star.size * 2.7, 0, TAU);
+                ctx.fill();
+              }
+            }
+          }
+        }
+
+        ctx.globalAlpha = 1;
+        ctx.restore();
+      }
+
+      function drawShootingStars() {
+        if (!shootingStars.length) return;
+
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+        ctx.lineCap = "round";
+
+        for (const star of shootingStars) {
+          const progress = star.age / star.duration;
+          const fadeIn = Math.min(1, progress * 7);
+          const fadeOut = Math.min(1, (1 - progress) * 4.2);
+          const opacity = Math.max(0, Math.min(fadeIn, fadeOut));
+
+          const velocityLength = Math.hypot(star.velocityX, star.velocityY);
+          const directionX = star.velocityX / velocityLength;
+          const directionY = star.velocityY / velocityLength;
+          const tailX = star.x - directionX * star.length;
+          const tailY = star.y - directionY * star.length;
+
+          const trail = ctx.createLinearGradient(star.x, star.y, tailX, tailY);
+          trail.addColorStop(0, `rgba(${star.hue},${opacity})`);
+          trail.addColorStop(0.12, `rgba(174,213,255,${opacity * 0.82})`);
+          trail.addColorStop(1, "rgba(125,170,255,0)");
+
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = trail;
+          ctx.lineWidth = star.width;
+          ctx.beginPath();
+          ctx.moveTo(star.x, star.y);
+          ctx.lineTo(tailX, tailY);
+          ctx.stroke();
+
+          ctx.globalAlpha = opacity * 0.34;
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, star.width * 2.4, 0, TAU);
+          ctx.fill();
+
+          ctx.globalAlpha = opacity;
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, Math.max(0.8, star.width * 0.62), 0, TAU);
+          ctx.fill();
+        }
+
+        ctx.globalAlpha = 1;
+        ctx.restore();
+      }
+
+      function render() {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+
+        drawMilkyWay();
+        drawNebulae();
+        drawStars();
+        drawShootingStars();
+      }
+
+      function frame(now) {
+        const delta = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+        lastTime = now;
+        elapsed += delta;
+
+        updateScene(delta, now);
+        render();
+
+        if (!reducedMotion) {
+          animationId = requestAnimationFrame(frame);
+        }
+      }
+
+      function startAnimation() {
+        if (animationId) {
+          cancelAnimationFrame(animationId);
+          animationId = 0;
+        }
+
+        lastTime = performance.now();
+
+        if (reducedMotion) {
+          shootingStars.length = 0;
+          nextShootingStar = Infinity;
+          updateScene(0, lastTime);
+          render();
+        } else {
+          scheduleNextShootingStar(true);
+          animationId = requestAnimationFrame(frame);
+        }
+      }
+
+      function resizeCanvas() {
+        width = Math.max(1, Math.floor(window.innerWidth));
+        height = Math.max(1, Math.floor(window.innerHeight));
+        dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+
+        canvas.width = Math.max(1, Math.round(width * dpr));
+        canvas.height = Math.max(1, Math.round(height * dpr));
+        canvas.style.width = width + "px";
+        canvas.style.height = height + "px";
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+
+        milkyWaySprite = createMilkyWaySprite();
+        initializeStars();
+        initializeNebulae();
+        shootingStars.length = 0;
+
+        if (reducedMotion) render();
+      }
+
+      function debouncedResize() {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(() => {
+          resizeCanvas();
+          lastTime = performance.now();
+
+          if (!reducedMotion && !animationId) {
+            startAnimation();
+          }
+        }, 180);
+      }
+
+      function updatePointer(clientX, clientY) {
+        if (reducedMotion || width <= 0 || height <= 0) return;
+
+        pointer.targetX = Math.max(-1, Math.min(1, clientX / width * 2 - 1));
+        pointer.targetY = Math.max(-1, Math.min(1, clientY / height * 2 - 1));
+      }
+
+      window.addEventListener("pointermove", event => {
+        updatePointer(event.clientX, event.clientY);
+      }, { passive: true });
+
+      window.addEventListener("pointerleave", () => {
+        pointer.targetX = 0;
+        pointer.targetY = 0;
+      }, { passive: true });
+
+      window.addEventListener("blur", () => {
+        pointer.targetX = 0;
+        pointer.targetY = 0;
+      });
+
+      window.addEventListener("resize", debouncedResize, { passive: true });
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          lastTime = performance.now();
+        }
+      });
+
+      const handleMotionPreference = event => {
+        reducedMotion = event.matches;
+        pointer.x = 0;
+        pointer.y = 0;
+        pointer.targetX = 0;
+        pointer.targetY = 0;
+        startAnimation();
+      };
+
+      if (typeof motionQuery.addEventListener === "function") {
+        motionQuery.addEventListener("change", handleMotionPreference);
+      } else if (typeof motionQuery.addListener === "function") {
+        motionQuery.addListener(handleMotionPreference);
+      }
+
+      resizeCanvas();
+      startAnimation();
+    })();
+  </script>
+</body>
+</html>
