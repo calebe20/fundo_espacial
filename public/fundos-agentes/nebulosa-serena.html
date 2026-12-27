@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nebulosa Serena — Fundo Espacial</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #02050d;
+    }
+
+    #space-bg {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      background: radial-gradient(125% 95% at 50% 42%, #061526 0%, #030b18 54%, #01030a 100%);
+    }
+
+    #space-bg canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <main id="space-bg" aria-hidden="true">
+    <canvas id="sky" role="presentation"></canvas>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var container = document.getElementById('space-bg');
+      var canvas = document.getElementById('sky');
+      var gl = null;
+      var program = null;
+      var resolutionUniform = null;
+      var timeUniform = null;
+      var pointerUniform = null;
+      var animationFrame = 0;
+      var motionStart = performance.now();
+      var lastTimestamp = motionStart;
+      var resizeTimer = 0;
+      var fallbackReady = false;
+      var reduceMotion = false;
+      var pointerTarget = { x: 0, y: 0 };
+      var pointerCurrent = { x: 0, y: 0 };
+
+      try {
+        reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch (error) {
+        reduceMotion = false;
+      }
+
+      var vertexSource = [
+        'attribute vec2 aPosition;',
+        'void main() {',
+        '  gl_Position = vec4(aPosition, 0.0, 1.0);',
+        '}'
+      ].join('\n');
+
+      var fragmentSource = `
+        precision highp float;
+
+        uniform vec2 uResolution;
+        uniform float uTime;
+        uniform vec2 uPointer;
+
+        float hash12(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }
+
+        vec2 hash22(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.xx + p3.yz) * p3.zy);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = hash12(i);
+          float b = hash12(i + vec2(1.0, 0.0));
+          float c = hash12(i + vec2(0.0, 1.0));
+          float d = hash12(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
+
+        float fbm(vec2 p) {
+          float value = 0.0;
+          float amplitude = 0.58;
+          mat2 rotation = mat2(0.80, 0.60, -0.60, 0.80);
+          for (int i = 0; i < 5; i++) {
+            value += amplitude * valueNoise(p);
+            p = rotation * p * 2.03 + vec2(17.3, 9.1);
+            amplitude *= 0.5;
+          }
+          return value * 0.89;
+        }
+
+        float warpedNoise(vec2 p, vec2 offset) {
+          vec2 q = vec2(
+            fbm(p + offset),
+            fbm(p + vec2(5.2, 1.3) - offset)
+          );
+          vec2 r = vec2(
+            fbm(p + 2.6 * q + vec2(1.7, 9.2)),
+            fbm(p + 2.6 * q + vec2(8.3, 2.8) - offset)
+          );
+          return fbm(p + 2.4 * r + offset * 0.35);
+        }
+
+        vec3 starLayer(
+          vec2 p,
+          float scale,
+          float density,
+          float brightness,
+          vec2 seed,
+          float twinkleAmount
+        ) {
+          vec2 grid = p * scale + seed;
+          vec2 cell = floor(grid);
+          vec2 f = fract(grid);
+          float presence = hash12(cell + seed * 1.71);
+          if (presence > density) {
+            return vec3(0.0);
+          }
+
+          vec2 starPosition = vec2(0.18) + vec2(0.64) * hash22(cell * 1.37 - seed);
+          vec2 deltaPixels = (f - starPosition) * (uResolution.y / scale);
+          float magnitude = hash12(cell * 2.17 + seed * 3.11);
+          float intensity = brightness * (0.09 + pow(magnitude, 3.0) * 1.12);
+          float sigma = mix(0.42, 0.82, pow(magnitude, 2.0));
+          float distance2 = dot(deltaPixels, deltaPixels);
+          float core = exp(-distance2 / (2.0 * sigma * sigma));
+          float halo = exp(-distance2 / (2.0 * pow(sigma * 3.0, 2.0))) * 0.032;
+          float phase = hash12(cell - seed * 2.3) * 6.2831853;
+          float flicker = 1.0 + twinkleAmount * sin(uTime * 0.07 + phase);
+
+          float temperature = hash12(cell + seed * 4.7);
+          vec3 tint = mix(
+            vec3(0.72, 0.83, 1.00),
+            vec3(0.91, 0.95, 1.00),
+            smoothstep(0.16, 0.56, temperature)
+          );
+          tint = mix(
+            tint,
+            vec3(1.00, 0.84, 0.64),
+            smoothstep(0.82, 0.98, temperature)
+          );
+
+          return tint * intensity * (core + halo) * flicker;
+        }
+
+        vec3 starField(vec2 p, float gain) {
+          vec3 stars = vec3(0.0);
+          stars += starLayer(p + uPointer * vec2(0.0011, 0.0007), 64.0, 0.016, 0.38, vec2(6.4, 3.8), 0.016);
+          stars += starLayer(p + uPointer * vec2(0.0021, 0.0013), 124.0, 0.024, 0.24, vec2(21.7, 14.1), 0.021);
+          stars += starLayer(p + uPointer * vec2(0.0032, 0.0020), 228.0, 0.031, 0.135, vec2(33.3, 7.6), 0.025);
+          return stars * gain;
+        }
+
+        vec3 finish(vec3 color, vec2 p) {
+          float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+          color = mix(vec3(luma), color, 0.99) * 1.18;
+          float vignette = 1.0 - 0.26 * smoothstep(0.48, 1.28, length(p * vec2(0.72, 1.0)));
+          color *= vignette;
+          color += (hash12(gl_FragCoord.xy * 0.731 + vec2(23.41, 11.17)) - 0.5) * 0.011;
+          return clamp(color, 0.0, 1.0);
+        }
+
+        void main() {
+          vec2 uv = gl_FragCoord.xy / uResolution;
+          float aspect = uResolution.x / max(uResolution.y, 1.0);
+          vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+
+          float slowTime = uTime * 0.0032;
+          vec2 drift = vec2(sin(slowTime * 1.13), cos(slowTime * 0.91)) * 0.007;
+          vec2 q = p + drift + uPointer * vec2(0.0017, 0.0011);
+
+          vec3 color = mix(
+            vec3(0.005, 0.010, 0.026),
+            vec3(0.010, 0.032, 0.060),
+            smoothstep(-0.55, 0.58, p.y)
+          );
+
+          float mainCloud = warpedNoise(q * 1.55, vec2(3.7, 8.1));
+          float secondaryCloud = warpedNoise(
+            q * 2.35 + vec2(-4.2, 1.8),
+            vec2(9.4, 3.3)
+          );
+          float detail = fbm(q * 5.4 + vec2(7.7, -2.5));
+          float density = smoothstep(
+            0.36,
+            0.88,
+            mainCloud * 0.78 + secondaryCloud * 0.26 + detail * 0.16
+          );
+
+          float leftCloud = exp(
+            -length((p - vec2(-0.58, 0.22)) * vec2(0.78, 1.08)) * 1.25
+          );
+          float rightCloud = exp(
+            -length((p - vec2(0.62, -0.25)) * vec2(0.78, 1.05)) * 1.35
+          );
+          float lowerCloud = exp(
+            -length((p - vec2(0.05, -0.48)) * vec2(1.0, 1.8)) * 1.4
+          );
+          float cloudMask = clamp(
+            0.24 + leftCloud * 0.88 + rightCloud * 0.78 + lowerCloud * 0.42,
+            0.0,
+            1.0
+          );
+          float shapedDensity = density * cloudMask;
+
+          vec3 nebula = mix(
+            vec3(0.012, 0.058, 0.096),
+            vec3(0.032, 0.160, 0.198),
+            smoothstep(0.12, 0.62, density)
+          );
+          nebula = mix(
+            nebula,
+            vec3(0.112, 0.082, 0.172),
+            smoothstep(0.52, 0.90, mainCloud) * (0.30 + 0.55 * leftCloud)
+          );
+          nebula = mix(
+            nebula,
+            vec3(0.158, 0.082, 0.128),
+            smoothstep(0.66, 0.98, secondaryCloud) * 0.30 * rightCloud
+          );
+
+          color += nebula * shapedDensity * 1.02;
+
+          float filament = pow(
+            1.0 - abs(2.0 * valueNoise(q * 6.8 + vec2(9.0, 4.0)) - 1.0),
+            3.0
+          );
+          color += vec3(0.045, 0.092, 0.108) * filament * shapedDensity * 0.38;
+
+          float laneCenter = -0.19 + 0.10 * sin(q.x * 2.1 + 0.7) - 0.05 * q.x;
+          float laneWidth = 0.13 + 0.035 * sin(q.x * 5.0);
+          float lane = exp(-pow((q.y - laneCenter) / max(laneWidth, 0.001), 2.0));
+          float laneBreak = 0.45 + 0.55 * smoothstep(
+            0.35,
+            0.75,
+            fbm(q * 3.0 + vec2(1.0, 6.0))
+          );
+          float laneSide = 1.0 - smoothstep(-0.68, 0.15, q.x);
+          color *= 1.0 - lane * laneBreak * laneSide * 0.28;
+
+          float centerShade = 1.0 - 0.17 * exp(
+            -pow(length(p * vec2(0.75, 1.08)) * 1.65, 2.0)
+          );
+          color *= centerShade;
+
+          float starGain = 0.72 + 0.38 * shapedDensity;
+          color += starField(q, 0.98) * starGain;
+
+          gl_FragColor = vec4(finish(color, p), 1.0);
+        }
+      `;
+
+      function clamp(value, minimum, maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+      }
+
+      function compileShader(type, source) {
+        var shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          if (window.console && console.error) {
+            console.error(gl.getShaderInfoLog(shader));
+          }
+          gl.deleteShader(shader);
+          return null;
+        }
+
+        return shader;
+      }
+
+      function createProgram() {
+        var vertexShader = compileShader(gl.VERTEX_SHADER, vertexSource);
+        var fragmentShader = compileShader(gl.FRAGMENT_SHADER, fragmentSource);
+        if (!vertexShader || !fragmentShader) {
+          if (vertexShader) gl.deleteShader(vertexShader);
+          if (fragmentShader) gl.deleteShader(fragmentShader);
+          return null;
+        }
+
+        var createdProgram = gl.createProgram();
+        gl.attachShader(createdProgram, vertexShader);
+        gl.attachShader(createdProgram, fragmentShader);
+        gl.linkProgram(createdProgram);
+        gl.deleteShader(vertexShader);
+        gl.deleteShader(fragmentShader);
+
+        if (!gl.getProgramParameter(createdProgram, gl.LINK_STATUS)) {
+          gl.deleteProgram(createdProgram);
+          return null;
+        }
+
+        return createdProgram;
+      }
+
+      function initWebGL() {
+        var options = {
+          alpha: false,
+          antialias: false,
+          depth: false,
+          stencil: false,
+          powerPreference: 'low-power'
+        };
+
+        gl = canvas.getContext('webgl', options) ||
+          canvas.getContext('experimental-webgl', options);
+        if (!gl) return false;
+
+        program = createProgram();
+        if (!program) {
+          gl = null;
+          return false;
+        }
+
+        gl.useProgram(program);
+        resolutionUniform = gl.getUniformLocation(program, 'uResolution');
+        timeUniform = gl.getUniformLocation(program, 'uTime');
+        pointerUniform = gl.getUniformLocation(program, 'uPointer');
+
+        var buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+          gl.STATIC_DRAW
+        );
+
+        var positionLocation = gl.getAttribLocation(program, 'aPosition');
+        gl.enableVertexAttribArray(positionLocation);
+        gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+        gl.disable(gl.DEPTH_TEST);
+        gl.clearColor(0.004, 0.009, 0.026, 1.0);
+        return true;
+      }
+
+      function paintFallback() {
+        if (!fallbackReady) {
+          var replacement = document.createElement('canvas');
+          replacement.id = 'sky';
+          replacement.setAttribute('aria-hidden', 'true');
+          replacement.setAttribute('role', 'presentation');
+          canvas.replaceWith(replacement);
+          canvas = replacement;
+          fallbackReady = true;
+        }
+
+        var context = canvas.getContext('2d');
+        if (!context) return;
+
+        var rect = container.getBoundingClientRect();
+        var width = Math.max(1, rect.width);
+        var height = Math.max(1, rect.height);
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        context.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        var gradient = context.createLinearGradient(0, 0, 0, height);
+        gradient.addColorStop(0, '#04101e');
+        gradient.addColorStop(0.52, '#030916');
+        gradient.addColorStop(1, '#010309');
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, width, height);
+
+        var seed = 192837465;
+        function random() {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          return seed / 4294967296;
+        }
+
+        var tints = ['255,255,255', '219,234,254', '254,243,199'];
+        for (var i = 0; i < 850; i++) {
+          var alpha = 0.08 + random() * 0.55;
+          var radius = 0.35 + random() * 1.05;
+          context.fillStyle = 'rgba(' + tints[Math.floor(random() * tints.length)] + ',' + alpha.toFixed(3) + ')';
+          context.beginPath();
+          context.arc(random() * width, random() * height, radius, 0, Math.PI * 2);
+          context.fill();
+        }
+      }
+
+      function draw(timeMilliseconds) {
+        if (!gl || !program) return;
+        gl.uniform1f(timeUniform, timeMilliseconds * 0.001);
+        gl.uniform2f(pointerUniform, pointerCurrent.x, pointerCurrent.y);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+
+      function resize() {
+        if (!gl) {
+          paintFallback();
+          return;
+        }
+
+        var rect = container.getBoundingClientRect();
+        var coarsePointer = false;
+        try {
+          coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+        } catch (error) {
+          coarsePointer = false;
+        }
+
+        var maxPixelRatio = coarsePointer ? 1.25 : 1.5;
+        var qualityScale = navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4 ? 0.85 : 1;
+        var pixelRatio = Math.min(window.devicePixelRatio || 1, maxPixelRatio) * qualityScale;
+        canvas.width = Math.max(1, Math.round(rect.width * pixelRatio));
+        canvas.height = Math.max(1, Math.round(rect.height * pixelRatio));
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.uniform2f(resolutionUniform, canvas.width, canvas.height);
+
+        if (reduceMotion) draw(14000);
+      }
+
+      function scheduleResize() {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = window.setTimeout(resize, 90);
+      }
+
+      function frame(now) {
+        var delta = clamp(now - lastTimestamp, 0, 50);
+        lastTimestamp = now;
+        var ease = 1 - Math.exp(-delta * 0.0018);
+        pointerCurrent.x += (pointerTarget.x - pointerCurrent.x) * ease;
+        pointerCurrent.y += (pointerTarget.y - pointerCurrent.y) * ease;
+        draw(now - motionStart);
+        animationFrame = requestAnimationFrame(frame);
+      }
+
+      function updatePointer(clientX, clientY) {
+        pointerTarget.x = clamp((clientX / Math.max(window.innerWidth, 1)) * 2 - 1, -1, 1);
+        pointerTarget.y = clamp(1 - (clientY / Math.max(window.innerHeight, 1)) * 2, -1, 1);
+      }
+
+      window.addEventListener('resize', scheduleResize);
+      if (window.ResizeObserver) {
+        new ResizeObserver(scheduleResize).observe(container);
+      }
+      window.addEventListener('pointermove', function (event) {
+        updatePointer(event.clientX, event.clientY);
+      }, { passive: true });
+
+      if (initWebGL()) {
+        canvas.addEventListener('webglcontextlost', function (event) {
+          event.preventDefault();
+          cancelAnimationFrame(animationFrame);
+          gl = null;
+          program = null;
+          resize();
+        });
+
+        resize();
+        if (!reduceMotion) {
+          animationFrame = requestAnimationFrame(frame);
+        }
+      } else {
+        resize();
+      }
+    })();
+  </script>
+</body>
+</html>
