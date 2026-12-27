@@ -7,3 +7,20 @@ Salve nesta pasta os novos fundos e as versões editadas. Use um HTML completo c
 - Use letras minúsculas sem acentos, números e hífens. Crie um arquivo por versão para manter as anteriores disponíveis.
 
 Recarregue o laboratório para ver o arquivo em **Fundos dos agentes**. As cópias usadas como referência ficam em `../background-previews/`.
+
+## Fundos prontos nesta pasta
+
+Todos são arquivos autônomos (CSS e JS embutidos), sem imagens externas: a cena é desenhada em canvas na primeira carga e depois só é composta, então o custo por quadro é baixo.
+
+- **`via-lactea.html`** — céu noturno com a Via Láctea atravessando o quadro: granulação de dezenas de milhares de estrelas, poeira interestelar em filamentos escuros, núcleo morno e brilho difuso. Movimento quase nulo e estrelas brilhantes cintilando devagar.
+- **`nebulosa-emissao.html`** — nebulosa de emissão em rosa dessaturado com frente de ionização, poeira escura entrelaçada e aglomerado de estrelas jovens embutido.
+- **`campo-profundo.html`** — campo profundo com centenas de galáxias (espirais, elípticas, de perfil e irregulares), estrelas de campo esparsas e véu de cirros interestelares.
+
+### Cuidados de qualidade que devem ser mantidos
+
+- Luminância baixa: média entre 9 e 18 de 255, com menos de 3% dos pixels acima de 60. É fundo de site, não peça de galeria — texto por cima precisa continuar legível.
+- Paleta fotográfica dessaturada (creme, marrom, rosa queimado, azul-petróleo). Nada de violeta neon, brilho estourado ou objeto gigante centralizado.
+- Estrutura vem de ruído fractal (fBm e ridged) e de milhares de pontos de estrela; nunca de manchas radiais soltas.
+- Cortes de máscara sempre com decaimento suave (`smooth`), porque corte seco em mapa de baixa resolução vira aresta serrilhada depois da ampliação.
+- Movimento discreto: deriva de 1 a 2 px em minutos, cintilação lenta, sem paralaxe chamativa.
+- Desempenho: cena pré-renderizada, DPR limitado, pausa quando a aba está oculta, `resize` com debounce e respeito a `prefers-reduced-motion` (um quadro estático).
