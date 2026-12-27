@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="dark" />
+<title>Espaço Profundo — Fundo Calmo</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: #04060c;
+  }
+  #space-bg {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    overflow: hidden;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 130% 100% at 50% 42%, #070b16 0%, #04060c 58%, #020308 100%);
+  }
+  #space-bg canvas {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    display: block;
+  }
+  #space-bg .veil {
+    position: absolute; inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, transparent 62%, rgba(1,2,6,0.22) 100%);
+  }
+</style>
+</head>
+<body>
+<div id="space-bg" aria-hidden="true">
+  <canvas id="canvas"></canvas>
+  <div class="veil"></div>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('canvas');
+  var ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+
+  var TAU = Math.PI * 2;
+  var W = 1, H = 1, DPR = 1;
+  var stars = [];
+  var bandDust = [];
+  var galaxies = [];
+  var bandCanvas = null;
+  var rafId = 0;
+  var running = false;
+  var startTime = performance.now();
+  var reducedMotion = false;
+
+  try { reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function pick(arr) { return arr[(Math.random() * arr.length) | 0]; }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+  /* Paleta realista: estrelas brancas / azul-branco / levemente quentes.
+     Nada de neon. A maioria é fraca — como numa foto real de campo profundo. */
+  var STAR_COLORS = ['#eef1f8', '#e6ebf5', '#dfe6f2', '#f4f1e8', '#e8ecf4', '#d8e2f0'];
+  var WARM_COLORS = ['#f2e8d5', '#efe3cc'];
+
+  function starColor() {
+    return Math.random() < 0.12 ? pick(WARM_COLORS) : pick(STAR_COLORS);
+  }
+
+  /* Distribuição realista: muitas estrelas minúsculas e fracas,
+     pouquíssimas brilhantes. Total esparso (~900 em desktop),
+     não milhares — o céu real é escuro e calmo. */
+  function buildStars() {
+    stars = [];
+    var areaScale = clamp((W * H) / (1440 * 900), 0.35, 1.15);
+
+    var faintCount = Math.round(620 * areaScale);
+    var midCount   = Math.round(240 * areaScale);
+    var brightCount= Math.round(48 * areaScale);
+
+    var i, s;
+    for (i = 0; i < faintCount; i++) {
+      s = {
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: rand(0.35, 0.75),
+        a: rand(0.18, 0.42),
+        color: starColor(),
+        tw: 0, ph: 0, amp: 0
+      };
+      stars.push(s);
+    }
+    for (i = 0; i < midCount; i++) {
+      s = {
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: rand(0.6, 1.05),
+        a: rand(0.38, 0.62),
+        color: starColor(),
+        tw: 0, ph: 0, amp: 0
+      };
+      stars.push(s);
+    }
+    for (i = 0; i < brightCount; i++) {
+      s = {
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: rand(0.9, 1.5),
+        a: rand(0.6, 0.85),
+        color: starColor(),
+        /* Só as mais brilhantes "respiram", e muito devagar e pouco:
+           período de 9–15 s, amplitude de apenas 6%. */
+        tw: rand(0.42, 0.7),
+        ph: rand(0, TAU),
+        amp: 0.06
+      };
+      stars.push(s);
+    }
+  }
+
+  /* Faixa da Via Láctea: um véu diagonal muito fraco, feito de poeira
+     fina + brilho difuso. Não é uma nebulosa colorida — é um leve
+     clareamento azul-acinzentado, como numa foto real. */
+  function buildBand() {
+    bandDust = [];
+    var count = Math.round(900 * clamp((W * H) / (1440 * 900), 0.35, 1.1));
+    var angle = -0.32; /* radianos, diagonal suave */
+    var cos = Math.cos(angle), sin = Math.sin(angle);
+    var cx = W * 0.5, cy = H * 0.52;
+    var i;
+    for (i = 0; i < count; i++) {
+      /* posição ao longo da faixa */
+      var along = rand(-0.75, 0.75) * Math.max(W, H);
+      /* dispersão gaussiana aproximada na perpendicular */
+      var perp = (Math.random() + Math.random() + Math.random() - 1.5) * H * 0.16;
+      var x = cx + along * cos - perp * sin;
+      var y = cy + along * sin + perp * cos;
+      if (x < -10 || x > W + 10 || y < -10 || y > H + 10) continue;
+      bandDust.push({
+        x: x, y: y,
+        r: rand(0.3, 0.9),
+        a: rand(0.05, 0.22)
+      });
+    }
+
+    /* Pré-renderiza o brilho difuso da faixa num canvas fora da tela,
+       para não redesenhar gradientes a cada quadro. */
+    bandCanvas = document.createElement('canvas');
+    bandCanvas.width = Math.max(2, Math.round(W * DPR));
+    bandCanvas.height = Math.max(2, Math.round(H * DPR));
+    var b = bandCanvas.getContext('2d');
+    b.setTransform(DPR, 0, 0, DPR, 0, 0);
+    b.save();
+    b.translate(cx, cy);
+    b.rotate(angle);
+    /* brilho central da faixa — desaturado, quase monocromático */
+    var g = b.createLinearGradient(0, -H * 0.28, 0, H * 0.28);
+    g.addColorStop(0, 'rgba(70,84,110,0)');
+    g.addColorStop(0.5, 'rgba(70,84,110,0.10)');
+    g.addColorStop(1, 'rgba(70,84,110,0)');
+    b.fillStyle = g;
+    b.fillRect(-Math.max(W, H), -H * 0.28, Math.max(W, H) * 2, H * 0.56);
+    /* núcleo um pouco mais claro, ainda discreto */
+    var g2 = b.createLinearGradient(0, -H * 0.10, 0, H * 0.10);
+    g2.addColorStop(0, 'rgba(96,110,138,0)');
+    g2.addColorStop(0.5, 'rgba(96,110,138,0.07)');
+    g2.addColorStop(1, 'rgba(96,110,138,0)');
+    b.fillStyle = g2;
+    b.fillRect(-Math.max(W, H), -H * 0.10, Math.max(W, H) * 2, H * 0.20);
+    b.restore();
+
+    /* poeira escura: faixas finas e escuras que "cortam" a faixa,
+       como nas fotos reais. Muito sutis. */
+    b.save();
+    b.translate(cx, cy);
+    b.rotate(angle);
+    b.globalAlpha = 0.10;
+    b.fillStyle = '#02030a';
+    b.fillRect(-Math.max(W, H), -H * 0.035, Math.max(W, H) * 2, H * 0.028);
+    b.globalAlpha = 0.07;
+    b.fillRect(-Math.max(W, H), H * 0.045, Math.max(W, H) * 2, H * 0.020);
+    b.restore();
+  }
+
+  /* Galáxias distantes: 3 manchas elípticas minúsculas e fracas,
+     longe do centro (para não competir com o texto). */
+  function buildGalaxies() {
+    galaxies = [
+      { x: W * 0.16, y: H * 0.22, rx: 26, ry: 10, rot: -0.5, a: 0.16 },
+      { x: W * 0.84, y: H * 0.30, rx: 20, ry: 8,  rot: 0.35, a: 0.13 },
+      { x: W * 0.78, y: H * 0.82, rx: 30, ry: 12, rot: -0.2, a: 0.11 }
+    ];
+  }
+
+  function drawGalaxy(g) {
+    ctx.save();
+    ctx.translate(g.x, g.y);
+    ctx.rotate(g.rot);
+    ctx.scale(1, g.ry / g.rx);
+    var grad = ctx.createRadialGradient(0, 0, 0, 0, 0, g.rx);
+    grad.addColorStop(0, 'rgba(210,218,235,' + g.a + ')');
+    grad.addColorStop(0.45, 'rgba(180,190,215,' + (g.a * 0.45) + ')');
+    grad.addColorStop(1, 'rgba(180,190,215,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, g.rx, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFrame(elapsed) {
+    /* fundo profundo — nunca preto puro */
+    var bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#060912');
+    bg.addColorStop(0.55, '#04060c');
+    bg.addColorStop(1, '#030409');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    /* faixa da Via Láctea (pré-renderizada) */
+    if (bandCanvas) {
+      /* deriva quase imperceptível: ±3 px em 90 segundos */
+      var drift = reducedMotion ? 0 : Math.sin(elapsed * 0.011) * 3;
+      ctx.drawImage(bandCanvas, drift, 0, W, H);
+    }
+
+    /* poeira fina da faixa */
+    ctx.fillStyle = '#c9d2e4';
+    for (var i = 0; i < bandDust.length; i++) {
+      var d = bandDust[i];
+      ctx.globalAlpha = d.a;
+      ctx.fillRect(d.x, d.y, d.r, d.r);
+    }
+    ctx.globalAlpha = 1;
+
+    /* galáxias distantes */
+    for (var gi = 0; gi < galaxies.length; gi++) drawGalaxy(galaxies[gi]);
+
+    /* estrelas — deriva lentíssima (0,4 px/s no máximo), sem parallax */
+    var driftX = reducedMotion ? 0 : (elapsed * 0.4) % (W + 40);
+    for (var j = 0; j < stars.length; j++) {
+      var s = stars[j];
+      var x = s.x - driftX;
+      if (x < -4) x += W + 8;
+      var alpha = s.a;
+      if (s.amp > 0 && !reducedMotion) {
+        alpha = s.a * (1 + s.amp * Math.sin(elapsed * s.tw + s.ph));
+      }
+      ctx.globalAlpha = clamp(alpha, 0, 0.92);
+      ctx.fillStyle = s.color;
+      if (s.r < 0.9) {
+        ctx.fillRect(x, s.y, s.r, s.r);
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, s.y, s.r, 0, TAU);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function loop(now) {
+    if (!running) return;
+    var elapsed = (now - startTime) / 1000;
+    drawFrame(elapsed);
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    startTime = performance.now();
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function stop() {
+    running = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
+  var resizeTimer = 0;
+  function resize() {
+    W = window.innerWidth || 1;
+    H = window.innerHeight || 1;
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    buildStars();
+    buildBand();
+    buildGalaxies();
+    if (reducedMotion) drawFrame(0);
+  }
+
+  window.addEventListener('resize', function () {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(resize, 160);
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stop();
+    else if (!reducedMotion) start();
+  });
+
+  if (window.matchMedia) {
+    try {
+      window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', function (e) {
+        reducedMotion = e.matches;
+        if (reducedMotion) { stop(); drawFrame(0); }
+        else start();
+      });
+    } catch (e) {}
+  }
+
+  resize();
+  if (reducedMotion) drawFrame(0);
+  else start();
+})();
+</script>
+</body>
+</html>
